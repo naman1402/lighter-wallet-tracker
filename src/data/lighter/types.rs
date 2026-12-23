@@ -41,6 +41,7 @@ pub struct Account {
     /// 0 classic, 1 unified (spot balances back perp margin, so don't add both to equity).
     pub account_trading_mode: u8,
     pub status: u8,
+    /// Cross collateral. Isolated collateral is in each position’s allocated margin.
     pub collateral: Decimal,
     pub available_balance: Decimal,
     pub total_asset_value: Decimal,
@@ -206,11 +207,20 @@ pub struct AccountAll {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct UserStats {
+    /// Includes isolated margin, unlike `Account::collateral`.
     pub collateral: Decimal,
+    pub cross_stats: Option<CrossStats>,
     pub portfolio_value: Decimal,
     pub leverage: Decimal,
     pub available_balance: Decimal,
     pub margin_usage: Decimal,
     pub buying_power: Decimal,
     pub account_trading_mode: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CrossStats {
+    pub collateral: Decimal,
+    pub portfolio_value: Decimal,
 }

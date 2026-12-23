@@ -54,7 +54,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Subscribes to `account_all` and `user_stats`. Each call yields fresh snapshots.
+    /// Subscribes to `account_all` and `user_stats`. Unsubscribe before retrying a partially confirmed pair.
     pub fn subscribe(&self, account: i64) -> Result<(), Error> {
         self.send("subscribe", account)
     }

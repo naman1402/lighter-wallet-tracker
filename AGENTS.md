@@ -1,0 +1,48 @@
+# Lighter wallet tracker
+
+Read-only Rust backend for Lighter Core mainnet. Track spot and perpetual
+trading for a public Ethereum address, including its main account and linked
+subaccounts. Never sign transactions, submit orders or request private keys.
+
+## Working in the repo
+
+- Use Rust 2024. Run `make build` to format and build, then `make test`.
+- Check `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings`.
+- Register integration tests in the singular `test/` directory with explicit
+  `[[test]]` entries in Cargo.toml. Keep CI tests offline.
+- Only the main agent commits, after review. Use one-line commit messages
+  without co-author trailers. Keep local skills in `.agents/` uncommitted.
+
+## Layout and decisions
+
+- `src/lib.rs` exposes the backend modules. The binary in `src/main.rs` is
+  a placeholder until the HTTP API is implemented.
+- `data/lighter/` owns REST and WebSocket transport, cursors, keepalives,
+  payloads and upstream errors. Keep `data/mod.rs` exports only.
+- `core/` exposes stateless `portfolio`, `recent_trades` and `wallet_pnl`
+  queries. Reuse Lighter records and exact decimals. Normalize addresses
+  before lookup. Keep positions and both sides of internal fills attributable
+  to their accounts. Spot quantities have no USD price in the account response.
+  REST collateral is cross collateral. Use the stream's `cross_stats` for it
+  because top-level streamed collateral also includes isolated margin.
+- Compute period PnL from changes in cumulative perp and spot trading PnL.
+  Sum interval volumes after the baseline. Check `WalletPnl.complete` before
+  quoting a result. Exclude transfers, staking, pools and binary options.
+
+## Live tracking
+
+- Start one `Tracker` with the Lighter client and mainnet WebSocket URL.
+  One Tokio task owns the in-memory maps and shares a connection across
+  wallets. `subscribe` registers immediately. Check `resolved`, `omitted`
+  and each account's stream flags before assuming the snapshot is current.
+- `watch` returns a snapshot and a receiver together. Watch again on
+  `Update::Resync` or receiver lag. Dropping a viewer keeps tracking active.
+  Explicit unsubscribe discards that wallet. Shutdown or restart clears all.
+- Stream snapshots trigger REST backfill. Keep the latest 500 fills and
+  500 funding payments per account, keyed by upstream ID. An empty REST
+  page cannot prove that a disconnect gap was filled.
+- Pace REST and subscription changes under the public limits. Track up to
+  200 accounts. Tokio timers schedule account discovery and reconciliation
+  after five minutes, with queued work taking priority. Direct core calls
+  share the IP quota and have no global rate limiter. For tracked wallets,
+  prefer merging the fills in memory to fetching the same history again.

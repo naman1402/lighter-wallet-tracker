@@ -1,0 +1,227 @@
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use rust_decimal::Decimal;
+
+use super::{normalize_address, trading_accounts};
+use crate::data::lighter::{self, Account, Asset, Client, MarketKind, Position, Trade};
+
+/// Lighter serves 100 fills per page, so one page per account always covers the newest 100.
+pub const MAX_RECENT_TRADES: usize = 100;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("expected 0x followed by 40 hex digits")]
+    InvalidAddress,
+    #[error(transparent)]
+    Lighter(#[from] lighter::Error),
+}
+
+/// USDC totals of one account or a whole wallet.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Totals {
+    /// Lighter's total asset value. Never add spot margin a second time.
+    pub perp_equity: Decimal,
+    /// Cross collateral as reported by the REST account.
+    pub collateral: Decimal,
+    pub available_balance: Decimal,
+    pub unrealized_pnl: Decimal,
+    pub long_exposure: Decimal,
+    /// Negative, so `long_exposure + short_exposure` is the net exposure.
+    pub short_exposure: Decimal,
+}
+
+impl Totals {
+    pub fn of<'a>(accounts: impl IntoIterator<Item = &'a Account>) -> Self {
+        let mut totals = Self::default();
+        for account in accounts {
+            totals.perp_equity += account.total_asset_value;
+            totals.collateral += account.collateral;
+            totals.available_balance += account.available_balance;
+            for position in &account.positions {
+                let exposure = exposure(position);
+                totals.unrealized_pnl += position.unrealized_pnl;
+                totals.long_exposure += exposure.max(Decimal::ZERO);
+                totals.short_exposure += exposure.min(Decimal::ZERO);
+            }
+        }
+        totals
+    }
+}
+
+/// Position value in USDC, negative for a short.
+pub fn exposure(position: &Position) -> Decimal {
+    position.position_value * Decimal::from(position.sign)
+}
+
+/// What a wallet holds now, combined and by account.
+#[derive(Debug, Clone)]
+pub struct Portfolio {
+    /// Main account and subaccounts with only open positions and nonzero assets.
+    /// `Totals::of([account])` gives the figures of a single one.
+    pub accounts: Vec<Account>,
+    pub totals: Totals,
+    /// Balances added up by asset ID. `margin_mode` is a setting of each account, so it is empty here.
+    pub assets: Vec<Asset>,
+}
+
+impl Portfolio {
+    pub fn new(mut accounts: Vec<Account>) -> Self {
+        let mut assets = BTreeMap::new();
+        for account in &mut accounts {
+            account.positions.retain(|p| !p.position.is_zero());
+            account.assets.retain(|a| {
+                !a.balance.is_zero() || !a.locked_balance.is_zero() || !a.margin_balance.is_zero()
+            });
+            for asset in &account.assets {
+                let sum = assets.entry(asset.asset_id).or_insert_with(|| Asset {
+                    asset_id: asset.asset_id,
+                    symbol: asset.symbol.clone(),
+                    ..Asset::default()
+                });
+                sum.balance += asset.balance;
+                sum.locked_balance += asset.locked_balance;
+                sum.margin_balance += asset.margin_balance;
+            }
+        }
+        Self {
+            totals: Totals::of(&accounts),
+            assets: assets.into_values().collect(),
+            accounts,
+        }
+    }
+
+    /// Every open position with the index of the account holding it.
+    pub fn positions(&self) -> impl Iterator<Item = (i64, &Position)> {
+        self.accounts
+            .iter()
+            .flat_map(|a| a.positions.iter().map(|p| (a.account_index, p)))
+    }
+}
+
+/// Looks up the wallet of an Ethereum address. No `accounts` means it has none on Lighter.
+pub async fn portfolio(client: &Client, address: &str) -> Result<Portfolio, Error> {
+    let address = normalize_address(address).ok_or(Error::InvalidAddress)?;
+    Ok(Portfolio::new(trading_accounts(client, &address).await?))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+/// What a perp fill did to the account's position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionAction {
+    Open,
+    Increase,
+    Reduce,
+    Close,
+    /// Closed the position and opened the opposite one.
+    Flip,
+}
+
+/// One account's side of a fill. A trade inside the wallet yields one per side.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AccountTrade {
+    pub account_index: i64,
+    pub side: Side,
+    /// `None` for spot, or when Lighter did not report the prior position.
+    pub action: Option<PositionAction>,
+    /// The record served for this account, whose realized PnL is on `side`.
+    /// `kind` tells liquidations and deleveraging from regular fills.
+    pub trade: Trade,
+}
+
+/// Newest fills across accounts, at most [`MAX_RECENT_TRADES`]. Costs one request per account.
+/// For older fills, page each account with [`Client::trades`] and use [`merge_trades`].
+pub async fn recent_trades(
+    client: &Client,
+    accounts: &[i64],
+    limit: usize,
+) -> Result<Vec<AccountTrade>, lighter::Error> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut fills = Vec::with_capacity(accounts.len());
+    for &account in accounts {
+        fills.push((account, client.trades(account, None).await?.items));
+    }
+    Ok(merge_trades(
+        fills.iter().map(|(id, trades)| (*id, trades)),
+        limit.min(MAX_RECENT_TRADES),
+    ))
+}
+
+/// Merges perp and spot fills by account index, newest first and without repeats.
+/// Histories of unequal depth leave the older end of the result incomplete.
+pub fn merge_trades<'a>(
+    fills: impl IntoIterator<Item = (i64, impl IntoIterator<Item = &'a Trade>)>,
+    limit: usize,
+) -> Vec<AccountTrade> {
+    let mut merged = Vec::new();
+    for (account, trades) in fills {
+        for trade in trades {
+            if !is_trading_fill(account, trade) {
+                continue;
+            }
+            if trade.bid_account_id == account {
+                merged.push((trade, account, Side::Buy));
+            }
+            if trade.ask_account_id == account {
+                merged.push((trade, account, Side::Sell));
+            }
+        }
+    }
+    let key =
+        |&(trade, account, side): &(&Trade, i64, Side)| (Reverse(trade.trade_id), account, side);
+    merged.sort_by_key(key);
+    merged.dedup_by_key(|row| key(row));
+    merged
+        .into_iter()
+        .take(limit)
+        .map(|(trade, account_index, side)| AccountTrade {
+            account_index,
+            side,
+            action: position_action(trade, side),
+            trade: trade.clone(),
+        })
+        .collect()
+}
+
+pub(crate) fn is_trading_fill(account: i64, fill: &Trade) -> bool {
+    matches!(fill.market_kind, MarketKind::Perps | MarketKind::Spot)
+        && [fill.ask_account_id, fill.bid_account_id].contains(&account)
+}
+
+fn position_action(trade: &Trade, side: Side) -> Option<PositionAction> {
+    let is_taker = (side == Side::Buy) == trade.is_maker_ask;
+    let (before, sign_changed) = if is_taker {
+        (
+            trade.taker_position_size_before,
+            trade.taker_position_sign_changed,
+        )
+    } else {
+        (
+            trade.maker_position_size_before,
+            trade.maker_position_sign_changed,
+        )
+    };
+    // Opening always reports a sign change, so zero without one is a missing field.
+    if trade.market_kind != MarketKind::Perps || (before.is_zero() && !sign_changed) {
+        return None;
+    }
+    let is_long = before.is_sign_positive();
+    Some(if before.is_zero() {
+        PositionAction::Open
+    } else if is_long == (side == Side::Buy) {
+        PositionAction::Increase
+    } else if trade.size < before.abs() {
+        PositionAction::Reduce
+    } else if trade.size == before.abs() {
+        PositionAction::Close
+    } else {
+        PositionAction::Flip
+    })
+}
