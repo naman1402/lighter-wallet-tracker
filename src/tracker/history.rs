@@ -48,6 +48,10 @@ impl<T> History<T> {
         self.run
     }
 
+    pub(super) fn oldest(&self) -> Option<i64> {
+        self.entries.first_key_value().map(|(id, _)| *id)
+    }
+
     /// Returns whether the entry is new and recent enough to keep.
     pub(super) fn insert(&mut self, id: i64, entry: T) -> bool {
         if self.entries.contains_key(&id) {
@@ -97,7 +101,11 @@ impl<T> History<T> {
             None => next.is_none(),
         };
         for (id, entry) in page {
-            self.insert(id, entry);
+            // Only REST carries realized PnL, so its copy replaces a streamed one.
+            match self.entries.get_mut(&id) {
+                Some(held) => *held = entry,
+                None => _ = self.insert(id, entry),
+            }
         }
         if run != self.run || self.coverage == Coverage::Continuous {
             return None;

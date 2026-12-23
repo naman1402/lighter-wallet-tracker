@@ -38,11 +38,7 @@ impl Client {
     pub fn new(host: &str) -> Result<Self, Error> {
         // Lighter's CDN answers 403 to requests without a User-Agent.
         let http = reqwest::Client::builder()
-            .user_agent(concat!(
-                env!("CARGO_PKG_NAME"),
-                "/",
-                env!("CARGO_PKG_VERSION")
-            ))
+            .user_agent(super::AGENT)
             .timeout(TIMEOUT)
             .build()?;
         let base = format!("{}/api/v1/", host.trim_end_matches('/'));
@@ -69,18 +65,6 @@ impl Client {
             }
             cursor = Some(next);
         }
-    }
-
-    /// One account with its positions and assets.
-    pub async fn account(&self, index: i64) -> Result<Account, Error> {
-        let index = index.to_string();
-        let page: Page<Account> = self
-            .get("account", &[("by", "index"), ("value", &index)])
-            .await?;
-        page.items
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Decode(serde::de::Error::custom("empty account list")))
     }
 
     /// Perp and spot fills of an account, newest trade ID first.

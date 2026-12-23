@@ -103,6 +103,16 @@ impl Rest {
         }
     }
 
+    /// Queues a discovery behind other discoveries and ahead of history, so a new wallet
+    /// shows up quickly and a failing one cannot starve the rest.
+    pub fn discover(&mut self, address: String) {
+        let discoveries = self.queue.iter();
+        let at = discoveries
+            .take_while(|job| matches!(job, Job::Discover { .. }))
+            .count();
+        self.queue.insert(at, Job::Discover { address });
+    }
+
     pub fn is_idle(&self) -> bool {
         self.queue.is_empty() && self.request.is_none()
     }

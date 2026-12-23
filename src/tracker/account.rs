@@ -7,6 +7,7 @@ use crate::data::lighter::{Account, AccountAll, Page, PositionFunding, Trade, Us
 #[derive(Debug, Clone)]
 pub struct TrackedAccount {
     /// REST account with positions, assets and margin figures updated from the stream.
+    /// Raw: positions include closed ones of size zero, which [`Portfolio::new`](crate::core::Portfolio::new) drops.
     pub account: Account,
     pub stats: Option<UserStats>,
     /// Positions, assets, fills and funding are streaming; otherwise they are last known.
@@ -62,9 +63,20 @@ impl TrackedAccount {
                 self.account.assets.clear();
             }
             let fills = data.trades.values().flatten();
-            self.trades.resume(fills.map(|fill| fill.trade_id).max());
+            let newest = fills.map(|fill| fill.trade_id).max();
+            self.trades.resume(newest);
             let payments = data.funding_histories.values().flatten();
-            self.funding.resume(payments.map(|p| p.funding_id).max());
+            let newest_payment = payments.map(|p| p.funding_id).max();
+            self.funding.resume(newest_payment);
+            // A quiet market's last entry can be far older than the rest; nothing proves the range between.
+            let floor = self.trades.oldest().or(newest);
+            for fills in data.trades.values_mut() {
+                fills.retain(|fill| Some(fill.trade_id) >= floor);
+            }
+            let floor = self.funding.oldest().or(newest_payment);
+            for payments in data.funding_histories.values_mut() {
+                payments.retain(|p| Some(p.funding_id) >= floor);
+            }
         }
         for position in data.positions.values() {
             upsert(&mut self.account.positions, position, |held| {

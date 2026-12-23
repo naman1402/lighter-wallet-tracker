@@ -20,6 +20,9 @@ pub const MAINNET_API: &str = "https://mainnet.zklighter.elliot.ai";
 /// Mainnet read-only WebSocket URL.
 pub const MAINNET_WS: &str = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true";
 
+/// Sent by both transports.
+const AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
+
 /// Errors from the Lighter REST client and WebSocket.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

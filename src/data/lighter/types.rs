@@ -7,7 +7,16 @@
 use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// Lighter sends `null` for some empty collections, which `default` alone does not cover.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// One page of a cursor-paged list. Pass `next_cursor` back unchanged; `None` is the last page.
 #[derive(Debug, Clone, Deserialize)]
@@ -76,7 +85,7 @@ pub struct Position {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Asset {
-    pub asset_id: u16,
+    pub asset_id: i64,
     pub symbol: String,
     pub balance: Decimal,
     pub locked_balance: Decimal,
@@ -119,10 +128,11 @@ pub struct Trade {
     pub maker_position_size_before: Decimal,
     pub maker_entry_quote_before: Decimal,
     pub maker_position_sign_changed: bool,
-    /// Realized PnL of the queried account when it sold.
-    pub ask_account_pnl: Decimal,
-    /// Realized PnL of the queried account when it bought back a short.
-    pub bid_account_pnl: Decimal,
+    /// Realized PnL of the queried account when it sold. REST only: the stream never sends
+    /// it, so `None` on a streamed fill is unknown. REST leaves it out when nothing was realized.
+    pub ask_account_pnl: Option<Decimal>,
+    /// Realized PnL of the queried account when it bought back a short. REST only, as above.
+    pub bid_account_pnl: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -174,7 +184,7 @@ pub enum PositionSide {
     Other,
 }
 
-/// One PnL chart point. PnL and flows are cumulative, so take differences for a period.
+/// One PnL chart point. PnL is cumulative, so take differences for a period.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PnlPoint {
@@ -182,10 +192,6 @@ pub struct PnlPoint {
     pub timestamp: i64,
     pub trade_pnl: Decimal,
     pub trade_spot_pnl: Decimal,
-    pub inflow: Decimal,
-    pub outflow: Decimal,
-    pub spot_inflow: Decimal,
-    pub spot_outflow: Decimal,
     pub volume: Decimal,
 }
 
@@ -195,9 +201,12 @@ pub struct PnlPoint {
 pub struct AccountAll {
     pub account: i64,
     /// On a delta, `None` means unchanged, never an empty portfolio.
-    pub assets: Option<BTreeMap<u16, Asset>>,
+    pub assets: Option<BTreeMap<i64, Asset>>,
+    #[serde(deserialize_with = "null_as_default")]
     pub positions: BTreeMap<i64, Position>,
+    #[serde(deserialize_with = "null_as_default")]
     pub trades: BTreeMap<i64, Vec<Trade>>,
+    #[serde(deserialize_with = "null_as_default")]
     pub funding_histories: BTreeMap<i64, Vec<PositionFunding>>,
     /// Unix microseconds.
     pub transaction_time: Option<i64>,

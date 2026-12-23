@@ -164,6 +164,14 @@ fn merged_trades_keep_both_sides_of_an_internal_fill() {
         ]
     );
     assert_eq!(merged[3].trade.kind, TradeType::Liquidation);
+
+    let own = fill(1, 10, 10, "0", "0");
+    let sides: Vec<_> = merge_trades([(10, [&own])], 9)
+        .iter()
+        .map(|t| t.side)
+        .collect();
+    assert_eq!(sides.len(), 2, "one account on both sides: {sides:?}");
+    assert_ne!(sides[0], sides[1]);
 }
 
 #[test]
@@ -219,7 +227,6 @@ fn point(timestamp: i64, perp: &str, spot: &str, volume: &str) -> PnlPoint {
         trade_pnl: dec(perp),
         trade_spot_pnl: dec(spot),
         volume: dec(volume),
-        ..PnlPoint::default()
     }
 }
 
@@ -286,7 +293,52 @@ fn live_point_is_dropped_from_a_past_period() {
     );
     let times: Vec<_> = pnl.chart.iter().map(|p| p.timestamp).collect();
     assert_eq!(times, [DEC_22 - DAY, DEC_22, DEC_23]);
-    assert!(pnl.complete);
+    assert!(!pnl.complete, "nothing covers the hour after the bucket");
+
+    let aligned = WalletPnl::new(linked_charts(), Resolution::Day, DEC_22 - DAY, DEC_23);
+    assert!(aligned.complete);
+}
+
+#[test]
+fn period_ending_before_the_live_point_is_incomplete() {
+    // A slow clock or a late retry asks for "now" 70 s before Lighter's live points.
+    let pnl = WalletPnl::new(linked_charts(), Resolution::Day, DEC_22, 1_798_027_539);
+    assert_eq!(pnl.chart.last().unwrap().timestamp, DEC_23);
+    assert!(!pnl.complete, "the change stops at midnight");
+}
+
+#[tokio::test]
+async fn one_failing_account_fails_the_wallet_query() {
+    let limited = r#"{"code":23000,"message":"too many requests"}"#;
+    let trades = include_str!("fixtures/trades.json");
+    let (client, _) = serve(vec![trades.into(), limited.into()]).await;
+    let result = recent_trades(&client, &[46671, 702384], 10).await;
+    assert!(matches!(
+        result,
+        Err(lighter::Error::Api { code: 23000, .. })
+    ));
+
+    let pnl = include_str!("fixtures/pnl.json");
+    let (client, _) = serve(vec![pnl.into(), limited.into()]).await;
+    let result = wallet_pnl(&client, &[1, 2], Resolution::Day, DEC_22, DEC_23).await;
+    assert!(matches!(
+        result,
+        Err(lighter::Error::Api { code: 23000, .. })
+    ));
+}
+
+#[tokio::test]
+async fn recent_trades_are_capped_at_the_newest() {
+    let page = |ids: std::ops::Range<i64>, account: i64| {
+        let fills: Vec<_> = ids
+            .map(|id| format!(r#"{{"trade_id":{id},"market_kind":"perps","bid_account_id":{account},"ask_account_id":99}}"#))
+            .collect();
+        format!(r#"{{"code":200,"trades":[{}]}}"#, fills.join(","))
+    };
+    let (client, _) = serve(vec![page(0..80, 1), page(80..160, 2)]).await;
+    let trades = recent_trades(&client, &[1, 2], usize::MAX).await.unwrap();
+    let ids: Vec<_> = trades.iter().map(|t| t.trade.trade_id).collect();
+    assert_eq!(ids, (60..160).rev().collect::<Vec<_>>());
 }
 
 #[test]

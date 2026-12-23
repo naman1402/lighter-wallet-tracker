@@ -105,7 +105,7 @@ impl Stream {
                 }
                 event = or_pending(self.link.as_mut().map(|link| link.events.recv())) => match event {
                     // The draining link keeps streaming until its replacement is up.
-                    Some(Event::Shutdown { .. }) => self.reconnect(),
+                    Some(Event::Shutdown) => self.reconnect(),
                     Some(Event::Disconnected(error)) => {
                         self.restart();
                         return Err(error);

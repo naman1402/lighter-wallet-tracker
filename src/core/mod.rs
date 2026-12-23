@@ -4,7 +4,8 @@ mod address;
 mod pnl;
 mod wallet;
 
-pub use address::{normalize_address, trading_accounts};
+pub use address::normalize_address;
+pub(crate) use address::trading_accounts;
 pub use pnl::{PnlChange, WalletPnl, wallet_pnl};
 pub(crate) use wallet::is_trading_fill;
 pub use wallet::{

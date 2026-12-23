@@ -230,8 +230,7 @@ impl Manager {
             omitted: Vec::new(),
         };
         self.wallets.insert(address.clone(), subscription);
-        // Ahead of backfills, so a new wallet shows up quickly.
-        self.rest.queue.push_front(Job::Discover { address });
+        self.rest.discover(address);
         Ok(true)
     }
 
@@ -242,6 +241,11 @@ impl Manager {
         let owned = self.accounts.extract_if(|_, a| a.wallet == address);
         for (id, _) in owned {
             self.stream.unsubscribe(id);
+        }
+        // The freed slots can go to accounts left out by the limit.
+        let now = Instant::now();
+        for wallet in self.wallets.values_mut().filter(|w| !w.omitted.is_empty()) {
+            wallet.due = now;
         }
         self.drop_stale_jobs();
         true
@@ -293,6 +297,10 @@ impl Manager {
                 if let Some(tracked) = self.accounts.get_mut(&account) {
                     tracked.apply_stats(snapshot, stats.clone());
                     self.publish(account, Update::Stats { account, stats });
+                    if snapshot {
+                        // `stats_live` and the wallet's visible error changed too.
+                        self.publish(account, Update::Resync);
+                    }
                 }
             }
             Event::Error { code, message } => {
@@ -300,7 +308,7 @@ impl Manager {
                 self.stream_error = Some(error.to_string());
                 self.resync_all();
             }
-            Event::Shutdown { .. } | Event::Disconnected(_) => {} // Consumed by `Stream`.
+            Event::Shutdown | Event::Disconnected(_) => {} // Consumed by `Stream`.
         }
     }
 
@@ -397,6 +405,7 @@ impl Manager {
                 }
                 self.publish(id, Update::Resync);
             }
+            self.drop_stale_jobs();
         } else {
             self.stream.restart();
             self.on_stream_down(&lighter::Error::Closed(
@@ -405,20 +414,21 @@ impl Manager {
         }
     }
 
-    /// Retry failed discoveries ahead of history. Routine refreshes wait for idle REST.
+    /// Retries every failed discovery that is due. One routine refresh waits for idle REST.
     fn reconcile(&mut self) {
         let now = Instant::now();
         let idle = self.rest.is_idle();
-        let due = self
-            .wallets
-            .iter_mut()
-            .filter(|(_, w)| w.due <= now && (if w.resolved { idle } else { w.error.is_some() }))
-            .min_by_key(|(_, w)| (w.resolved, w.due));
-        if let Some((address, wallet)) = due {
+        let wallets = self.wallets.iter_mut().filter(|(_, w)| w.due <= now);
+        let (resolved, failed): (Vec<_>, Vec<_>) = wallets
+            .filter(|(_, w)| w.resolved || w.error.is_some())
+            .partition(|(_, w)| w.resolved);
+        let routine = resolved
+            .into_iter()
+            .filter(|_| idle)
+            .min_by_key(|(_, w)| w.due);
+        for (address, wallet) in failed.into_iter().chain(routine) {
             wallet.due = now + RECONCILE_AFTER;
-            self.rest.queue.push_front(Job::Discover {
-                address: address.clone(),
-            });
+            self.rest.discover(address.clone());
         }
     }
 

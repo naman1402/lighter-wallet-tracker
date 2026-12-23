@@ -38,13 +38,14 @@ impl PnlChange {
 pub struct WalletPnl {
     /// Lighter's points by account index, clipped to the period. Empty means no data, not zero PnL.
     pub accounts: BTreeMap<i64, Vec<PnlPoint>>,
-    /// Sum of the accounts: cumulative PnL and flows, and the volume since the previous point.
+    /// Sum of the accounts: cumulative PnL, and the volume since the previous point.
     /// An account counts from its first point on. Times it lacks after that are left out.
     pub chart: Vec<PnlPoint>,
-    /// Sum of each account's [`PnlChange::of`]. `None` if unknown for all of them.
+    /// Sum of each account's [`PnlChange::of`]. `None` if unknown for all of them. An account
+    /// opened inside the period has no baseline, so its PnL before its first point is left out.
     pub change: Option<PnlChange>,
-    /// Every account covers the baseline through the final bucket, without missing
-    /// intervals. A partial result can omit PnL or volume.
+    /// Every account covers the baseline through `end`, without missing intervals. A past
+    /// period has to end on a bucket boundary for that. A partial result can omit PnL or volume.
     pub complete: bool,
 }
 
@@ -76,6 +77,7 @@ impl WalletPnl {
         let chart = sum_charts(&accounts, align);
         let latest = live.unwrap_or(final_bucket);
         let complete = !accounts.is_empty()
+            && latest.saturating_add(LIVE_SLACK) >= end
             && accounts.values().all(|points| {
                 points.len() >= 2
                     && points[0].timestamp == baseline
@@ -139,10 +141,6 @@ fn sum_charts(
         *count += 1;
         sum.trade_pnl += point.trade_pnl;
         sum.trade_spot_pnl += point.trade_spot_pnl;
-        sum.inflow += point.inflow;
-        sum.outflow += point.outflow;
-        sum.spot_inflow += point.spot_inflow;
-        sum.spot_outflow += point.spot_outflow;
         sum.volume += point.volume;
     }
     let first_points = accounts.values().filter_map(|points| points.first());

@@ -31,18 +31,16 @@ const EVENT_BUFFER: usize = 4096;
 pub enum Event {
     /// `snapshot` marks the subscribe reply; otherwise a delta.
     AccountAll { snapshot: bool, data: AccountAll },
-    /// `timestamp` is Unix milliseconds.
     UserStats {
         snapshot: bool,
         account: i64,
-        timestamp: i64,
         stats: UserStats,
     },
     /// Lighter rejected a request, e.g. 30005 invalid channel. The socket stays open.
     /// Errors can omit the channel, so track snapshot acknowledgements separately.
     Error { code: i64, message: String },
     /// The server is draining: connect again now. This socket streams until it closes.
-    Shutdown { close_in_ms: u64 },
+    Shutdown,
     /// Last event before the receiver closes: reconnect, resubscribe and backfill over REST.
     Disconnected(Error),
 }
@@ -89,14 +87,9 @@ pub async fn connect(url: &str) -> Result<(Connection, mpsc::Receiver<Event>), E
 async fn handshake(url: &str) -> Result<Socket, Error> {
     let mut request = url.into_client_request()?;
     // Lighter's CDN answers 403 to handshakes without a User-Agent.
-    request.headers_mut().insert(
-        USER_AGENT,
-        HeaderValue::from_static(concat!(
-            env!("CARGO_PKG_NAME"),
-            "/",
-            env!("CARGO_PKG_VERSION")
-        )),
-    );
+    request
+        .headers_mut()
+        .insert(USER_AGENT, HeaderValue::from_static(super::AGENT));
     let (mut socket, _) = connect_async(request).await?;
     // A draining server accepts and then closes with 1012, so only the greeting proves the socket works.
     match socket.next().await {
@@ -190,13 +183,11 @@ struct Envelope {
     #[serde(default, rename = "type")]
     kind: String,
     error: Option<ResultCode>,
-    close_in_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct StatsMessage {
     channel: String,
-    timestamp: i64,
     stats: UserStats,
 }
 
@@ -233,13 +224,10 @@ fn decode(text: &str) -> Result<Incoming, Error> {
             Event::UserStats {
                 snapshot,
                 account,
-                timestamp: message.timestamp,
                 stats: message.stats,
             }
         }
-        ("shutdown", _) => Event::Shutdown {
-            close_in_ms: envelope.close_in_ms.unwrap_or_default(),
-        },
+        ("shutdown", _) => Event::Shutdown,
         ("ping", _) => return Ok(Incoming::Ping),
         // connected, pong, unsubscribe replies and channels never subscribed here.
         _ => return Ok(Incoming::Ignored),

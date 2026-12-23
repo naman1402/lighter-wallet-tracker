@@ -27,7 +27,8 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   because top-level streamed collateral also includes isolated margin.
 - Compute period PnL from changes in cumulative perp and spot trading PnL.
   Sum interval volumes after the baseline. Check `WalletPnl.complete` before
-  quoting a result. Exclude transfers, staking, pools and binary options.
+  quoting a result. A past period is complete only if it ends on a bucket
+  boundary. Exclude transfers, staking, pools and binary options.
 
 ## Live tracking
 
@@ -40,9 +41,11 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   Explicit unsubscribe discards that wallet. Shutdown or restart clears all.
 - Stream snapshots trigger REST backfill. Keep the latest 500 fills and
   500 funding payments per account, keyed by upstream ID. An empty REST
-  page cannot prove that a disconnect gap was filled.
+  page cannot prove that a disconnect gap was filled. Streamed fills carry
+  no realized PnL. The REST copy replaces them at the next backfill.
 - Pace REST and subscription changes under the public limits. Track up to
   200 accounts. Tokio timers schedule account discovery and reconciliation
-  after five minutes, with queued work taking priority. Direct core calls
+  after five minutes, with queued work taking priority. One wallet starts
+  per 10 seconds, so a round over 200 wallets takes over half an hour. Direct core calls
   share the IP quota and have no global rate limiter. For tracked wallets,
   prefer merging the fills in memory to fetching the same history again.

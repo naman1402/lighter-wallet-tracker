@@ -109,7 +109,7 @@ impl Socket {
             snapshot[key] = value.clone();
         }
         self.send(snapshot);
-        self.send(json!({"type": "subscribed/user_stats", "channel": format!("user_stats:{account}"), "timestamp": 1, "stats": {"collateral": "10.5"}}));
+        self.send(json!({"type": "subscribed/user_stats", "channel": format!("user_stats:{account}"), "stats": {"collateral": "10.5"}}));
     }
 
     fn fills(&self, account: i64, fills: &[Value]) {
@@ -876,4 +876,165 @@ async fn discovery_retries_take_priority_over_history() {
         "waited {:?}",
         failed.elapsed()
     );
+}
+
+#[tokio::test]
+async fn a_quiet_markets_old_fill_leaves_no_hole() {
+    let quiet = json!({"trades": {"0": [fill(10, MAIN)], "1": [fill(150, MAIN)]}});
+    let (mut lighter, socket) = Lighter::tracking(quiet.clone(), trades(51..=150, "older")).await;
+    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
+    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Continuous);
+    assert_eq!(
+        fill_ids(&wallet.accounts[0]),
+        (51..=150).collect::<Vec<_>>()
+    );
+
+    drop(socket);
+    let mut socket = lighter.socket().await;
+    assert_eq!(socket.subscribed().await, MAIN);
+    socket.acknowledge(MAIN, quiet);
+    let wallet = lighter
+        .until("the resync", |w| {
+            w.accounts[0].live && settled(&w.accounts[0])
+        })
+        .await;
+    assert_eq!(
+        fill_ids(&wallet.accounts[0]),
+        (51..=150).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn a_failing_discovery_does_not_starve_other_wallets() {
+    // REST trails the stream at first, which leaves a gap for reconciliation to close.
+    let (lighter, _socket) =
+        Lighter::tracking(json!({"trades": {"0": [fill(40, MAIN)]}}), trades([10], "")).await;
+    lighter.answer(&format!("trades/{MAIN}"), trades(10..=40, ""));
+    let failure = json!({"code": 29500, "message": "internal"});
+    lighter.answer_with(&format!("account/{OTHER}"), 500, failure);
+    lighter.tracker.subscribe(OTHER).await.unwrap();
+
+    pass(Duration::from_secs(900)).await;
+
+    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
+    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Continuous);
+    assert!(lighter.requested(&format!("account/{OTHER}")) > 1);
+}
+
+#[tokio::test]
+async fn rest_copy_of_a_streamed_fill_wins() {
+    let mut full = fill(10, MAIN);
+    full["bid_account_pnl"] = json!("12.5");
+    let (lighter, _socket) = Lighter::tracking(
+        json!({"trades": {"0": [fill(10, MAIN)]}}),
+        json!({"code": 200, "trades": [full]}),
+    )
+    .await;
+    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
+    let pnl = wallet.accounts[0].trades.entries[&10].bid_account_pnl;
+    assert_eq!(pnl.unwrap().to_string(), "12.5");
+}
+
+#[tokio::test]
+async fn tracked_state_feeds_the_core_views() {
+    use lighter_wallet_tracker::core::{Portfolio, merge_trades};
+    let held = json!({
+        "positions": {"0": {"position": "0"}, "1": {"market_id": 1, "position": "2", "sign": 1, "position_value": "10"}},
+        "trades": {"0": [fill(10, MAIN)]},
+    });
+    let (lighter, _socket) = Lighter::tracking(held, trades([10, 9], "")).await;
+    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
+    assert_eq!(
+        wallet.accounts[0].account.positions.len(),
+        2,
+        "raw, with closed ones"
+    );
+
+    let accounts = wallet.accounts.iter();
+    let portfolio = Portfolio::new(accounts.map(|a| a.account.clone()).collect());
+    assert_eq!(portfolio.positions().count(), 1);
+    let fills = wallet
+        .accounts
+        .iter()
+        .map(|a| (a.account.account_index, a.trades.entries.values()));
+    assert_eq!(merge_trades(fills, 10).len(), 2);
+}
+
+#[tokio::test]
+async fn viewers_are_told_when_coverage_changes() {
+    let open = json!({"positions": {"1": {"market_id": 1, "position": "2", "sign": 1}}});
+    let (mut lighter, socket) = Lighter::tracking(open, trades([], "")).await;
+    let (_, mut updates) = lighter.tracker.watch(WALLET).await.unwrap();
+    let mut resynced = |what: &str| {
+        let mut seen = false;
+        while let Ok(update) = updates.try_recv() {
+            seen |= matches!(&*update, Update::Resync);
+        }
+        assert!(seen, "no resync after {what}");
+    };
+
+    drop(socket);
+    lighter.until("the loss", |w| !w.accounts[0].live).await;
+    resynced("the disconnect");
+
+    let mut socket = lighter.socket().await;
+    assert_eq!(socket.subscribed().await, MAIN);
+    socket.send(json!({"type": "subscribed/account_all", "account": MAIN}));
+    let wallet = lighter.until("the snapshot", |w| w.accounts[0].live).await;
+    assert!(
+        wallet.accounts[0].account.positions.is_empty(),
+        "closed while offline"
+    );
+    resynced("the account snapshot");
+
+    socket.send(json!({"type": "subscribed/user_stats", "channel": format!("user_stats:{MAIN}"), "stats": {}}));
+    lighter
+        .until("the stats", |w| w.accounts[0].stats_live)
+        .await;
+    resynced("the stats snapshot");
+}
+
+#[tokio::test]
+async fn freed_slots_go_to_omitted_accounts_at_once() {
+    let lighter = Lighter::start().await;
+    lighter.accounts(OTHER, &(1000..1200).collect::<Vec<_>>());
+    lighter.accounts(WALLET, &[MAIN]);
+    lighter.tracker.subscribe(OTHER).await.unwrap();
+    drive("the full wallet", async {
+        while !lighter.tracker.snapshot(OTHER).await.unwrap().resolved {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    lighter.tracker.subscribe(WALLET).await.unwrap();
+    lighter.until("the omission", |w| w.omitted == [MAIN]).await;
+
+    lighter.tracker.unsubscribe(OTHER).await.unwrap();
+    let freed = Instant::now();
+    lighter
+        .until("the pickup", |w| !w.accounts.is_empty())
+        .await;
+    assert!(
+        freed.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        freed.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn retries_wait_behind_first_discoveries() {
+    let lighter = Lighter::start().await;
+    let wallets: Vec<String> = (0..6).map(|i| format!("0x{i:040x}")).collect();
+    for wallet in &wallets {
+        let failure = json!({"code": 29500, "message": "internal"});
+        lighter.answer_with(&format!("account/{wallet}"), 500, failure);
+        lighter.tracker.subscribe(wallet).await.unwrap();
+    }
+    pass(Duration::from_secs(300)).await;
+    for wallet in &wallets {
+        assert!(
+            lighter.requested(&format!("account/{wallet}")) > 0,
+            "{wallet}"
+        );
+    }
 }

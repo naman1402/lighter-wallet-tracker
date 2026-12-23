@@ -48,12 +48,12 @@ fn trades_page_decodes_perp_and_spot_fills() {
         (perp.market_kind, perp.kind, perp.taker_fee),
         (MarketKind::Perps, TradeType::Trade, 0)
     );
-    assert_eq!(perp.bid_account_pnl, dec("-0.051390"));
+    assert_eq!(perp.bid_account_pnl, Some(dec("-0.051390")));
     assert_eq!(
         (spot.market_kind, spot.market_id, spot.ask_id),
         (MarketKind::Spot, 2049, 577023702445793741)
     );
-    assert_eq!(spot.ask_account_pnl, dec("0.059537"));
+    assert_eq!(spot.ask_account_pnl, Some(dec("0.059537")));
 }
 
 #[test]
