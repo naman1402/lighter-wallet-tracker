@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::pending;
 use std::pin::Pin;
 use std::time::Duration;
@@ -38,6 +38,8 @@ pub(super) struct Stream {
     failures: u32,
     /// Accounts to stream and when each was requested on the current link.
     accounts: HashMap<i64, Option<Instant>>,
+    /// Accounts waiting for their request, oldest first, so retries queue behind first requests.
+    waiting: VecDeque<i64>,
     /// Accounts still subscribed upstream but no longer wanted.
     dropped: Vec<i64>,
     pace: Interval,
@@ -53,6 +55,7 @@ impl Stream {
             connecting: None,
             failures: 0,
             accounts: HashMap::new(),
+            waiting: VecDeque::new(),
             dropped: Vec::new(),
             pace,
         }
@@ -61,6 +64,9 @@ impl Stream {
     /// Queues a subscribe. Asking again pauses the account's events until a fresh snapshot.
     pub fn subscribe(&mut self, account: i64) {
         self.accounts.insert(account, None);
+        if !self.waiting.contains(&account) {
+            self.waiting.push_back(account);
+        }
         if self.link.is_none() {
             self.connect();
         }
@@ -71,6 +77,7 @@ impl Stream {
         if self.accounts.remove(&account).flatten().is_some() {
             self.dropped.push(account);
         }
+        self.waiting.retain(|waiting| *waiting != account);
         if self.accounts.is_empty() {
             self.connecting = None;
             if self.link_is_stable() {
@@ -96,8 +103,8 @@ impl Stream {
     /// live any more; reconnecting continues on the next call. Cancel safe.
     pub async fn next(&mut self) -> Result<Event, Error> {
         loop {
-            let unsent = self.link.is_some()
-                && (!self.dropped.is_empty() || self.accounts.values().any(Option::is_none));
+            let unsent =
+                self.link.is_some() && !(self.dropped.is_empty() && self.waiting.is_empty());
             tokio::select! {
                 result = or_pending(self.connecting.as_mut()) => {
                     self.connecting = None;
@@ -184,6 +191,7 @@ impl Stream {
         for requested in self.accounts.values_mut() {
             *requested = None;
         }
+        self.waiting = self.accounts.keys().copied().collect();
     }
 
     /// False for leftovers of an account dropped, or dropped and added again, since.
@@ -202,10 +210,9 @@ impl Stream {
             let _ = link.connection.unsubscribe(account);
             return;
         }
-        let mut accounts = self.accounts.iter_mut();
-        if let Some((account, requested)) = accounts.find(|(_, requested)| requested.is_none()) {
-            *requested = Some(Instant::now());
-            let _ = link.connection.subscribe(*account);
+        if let Some(account) = self.waiting.pop_front() {
+            self.accounts.insert(account, Some(Instant::now()));
+            let _ = link.connection.subscribe(account);
         }
     }
 }

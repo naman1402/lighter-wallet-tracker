@@ -149,6 +149,13 @@ mod position_funding {
     }
 
     #[test]
+    fn keeps_a_market_other_than_the_first() {
+        let funding: PositionFunding =
+            serde_json::from_str(r#"{"funding_id":7,"market_id":36}"#).unwrap();
+        assert_eq!((funding.funding_id, funding.market_id), (7, 36));
+    }
+
+    #[test]
     fn keeps_the_sign_of_a_paid_amount() {
         assert_eq!(recorded().change, dec("-0.000012"));
     }
@@ -214,6 +221,23 @@ mod accounts_by_l1_address {
             let result = client.accounts_by_l1_address("0xbad").await;
             assert_matches!(result, Err(Error::Api { code: 21103, .. }), "{status}");
         }
+    }
+
+    #[tokio::test]
+    async fn is_empty_when_lighter_does_not_know_the_address() {
+        let unknown = r#"{"code":21100,"message":"account not found"}"#;
+        let (client, _server) = serve(vec![unknown]).await;
+        let result = client.accounts_by_l1_address("0xabc").await;
+        assert_matches!(result.as_deref(), Ok([]));
+    }
+
+    #[tokio::test]
+    async fn fails_when_a_later_page_says_account_not_found() {
+        let page = r#"{"code":200,"accounts":[{"account_index":134}],"next_cursor":"a"}"#;
+        let unknown = r#"{"code":21100,"message":"account not found"}"#;
+        let (client, _server) = serve(vec![page, unknown]).await;
+        let result = client.accounts_by_l1_address("0xabc").await;
+        assert_matches!(result, Err(Error::Api { code: 21100, .. }));
     }
 
     #[tokio::test]

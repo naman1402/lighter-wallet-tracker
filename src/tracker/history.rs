@@ -26,8 +26,11 @@ pub struct History<T> {
     /// Stream coverage broke, so a backfill has to reach `last_known` again.
     interrupted: bool,
     last_known: Option<i64>,
-    /// Newest snapshot ID. A quiet market can have a much older last fill.
+    /// Newest snapshot ID so far, which REST has to reach before the two join.
+    /// A quiet market can have a much older last fill.
     stream_from: Option<i64>,
+    /// Oldest streamed entry REST has not confirmed yet. Only the REST copy carries realized PnL.
+    unconfirmed: Option<i64>,
     /// The only backfill allowed to settle `coverage`; 0 when there is none.
     run: u64,
     oldest_fetched: Option<i64>,
@@ -41,6 +44,7 @@ impl<T> History<T> {
             interrupted: false,
             last_known: None,
             stream_from: None,
+            unconfirmed: None,
             run: 0,
             oldest_fetched: None,
         }
@@ -54,8 +58,16 @@ impl<T> History<T> {
         self.entries.first_key_value().map(|(id, _)| *id)
     }
 
-    /// Returns whether the entry is new and recent enough to keep.
+    /// Takes a streamed entry. Returns whether it is new and recent enough to keep.
     pub(super) fn insert(&mut self, id: i64, entry: T) -> bool {
+        let kept = self.keep(id, entry);
+        if kept {
+            self.unconfirmed = Some(self.unconfirmed.map_or(id, |oldest| oldest.min(id)));
+        }
+        kept
+    }
+
+    fn keep(&mut self, id: i64, entry: T) -> bool {
         if self.entries.contains_key(&id) {
             return false;
         }
@@ -66,9 +78,10 @@ impl<T> History<T> {
         self.entries.contains_key(&id)
     }
 
-    /// The stream restarted with a snapshot up to `newest`.
+    /// The stream restarted with a snapshot up to `newest`. An empty or older snapshot
+    /// does not lower what REST still has to reach after an earlier interruption.
     pub(super) fn resume(&mut self, newest: Option<i64>) {
-        self.stream_from = newest;
+        self.stream_from = self.stream_from.max(newest);
     }
 
     /// The stream broke. An unresolved gap keeps its older starting point.
@@ -102,15 +115,22 @@ impl<T> History<T> {
             Some(known) => page.iter().any(|(id, _)| *id == known),
             None => next.is_none(),
         };
+        let continuous = self.coverage == Coverage::Continuous;
+        let floor = self.oldest();
         for (id, entry) in page {
             // Only REST carries realized PnL, so its copy replaces a streamed one.
             match self.entries.get_mut(&id) {
                 Some(held) => *held = entry,
-                None => _ = self.insert(id, entry),
+                // Nothing proves a page below a continuous history joins it.
+                None if continuous && Some(id) < floor => {}
+                None => _ = self.keep(id, entry),
             }
         }
-        if run != self.run || self.coverage == Coverage::Continuous {
+        if run != self.run {
             return None;
+        }
+        if continuous {
+            return self.confirm(oldest, next);
         }
         let (Some(newest), Some(oldest)) = (newest, oldest) else {
             // An empty page proves nothing about an interruption.
@@ -133,6 +153,25 @@ impl<T> History<T> {
             return next;
         }
         self.settle(complete);
+        None
+    }
+
+    /// On a continuous history, pages on until REST has replaced every streamed entry still held.
+    fn confirm(&mut self, oldest: Option<i64>, next: Option<String>) -> Option<String> {
+        let unconfirmed = self.unconfirmed?;
+        // Entries that fell out of the window need no confirming.
+        let target = Some(unconfirmed).max(self.oldest());
+        let descending = self
+            .oldest_fetched
+            .is_none_or(|previous| oldest < Some(previous));
+        if oldest.is_some() && oldest > target && descending && next.is_some() {
+            self.oldest_fetched = oldest;
+            return next;
+        }
+        // An empty page confirmed nothing, so the next reconciliation tries again.
+        if oldest.is_some() {
+            self.unconfirmed = None;
+        }
         None
     }
 
@@ -414,6 +453,58 @@ mod tests {
                 (inserted, history.entries.keys().next()),
                 (false, Some(&1_001))
             );
+        }
+    }
+
+    mod reconciliation {
+        use super::*;
+
+        #[test]
+        fn empty_snapshot_does_not_lower_what_rest_has_to_reach() {
+            let mut history = resumed(Some(140));
+            history.merge_page(2, vec![], None);
+            history.interrupt();
+            history.resume(None);
+            history.begin(3);
+
+            history.merge_page(3, page([100, 99]), None);
+
+            assert_eq!(history.coverage, Coverage::Gap, "nothing joined 100 to 140");
+        }
+
+        #[test]
+        fn continuous_history_ignores_a_page_below_it() {
+            let mut history = synced();
+            history.begin(2);
+
+            history.merge_page(2, page([50, 49]), None);
+
+            let held: Vec<_> = history.entries.keys().copied().collect();
+            assert_eq!(held, [99, 100]);
+        }
+
+        #[test]
+        fn pages_on_until_every_streamed_entry_has_its_rest_copy() {
+            let mut history = synced();
+            for id in 101..=103 {
+                history.insert(id, ());
+            }
+            history.begin(2);
+
+            let first = history.merge_page(2, page([103, 102]), cursor());
+            let last = history.merge_page(2, page([101, 100]), cursor());
+
+            assert_eq!((first, last), (cursor(), None));
+        }
+
+        #[test]
+        fn asks_for_one_page_when_nothing_streamed_since() {
+            let mut history = synced();
+            history.begin(2);
+
+            let next = history.merge_page(2, page([100]), cursor());
+
+            assert_eq!(next, None);
         }
     }
 }

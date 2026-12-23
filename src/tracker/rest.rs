@@ -104,8 +104,15 @@ impl Rest {
     }
 
     /// Queues a discovery behind other discoveries and ahead of history, so a new wallet
-    /// shows up quickly and a failing one cannot starve the rest.
+    /// shows up quickly and a failing one cannot starve the rest. One per address at a time,
+    /// so retries cannot pile up during an outage.
     pub fn discover(&mut self, address: String) {
+        let in_flight = self.request.as_ref().map(|(job, _)| job);
+        let is_same =
+            |job: &Job| matches!(job, Job::Discover { address: other } if *other == address);
+        if self.queue.iter().chain(in_flight).any(is_same) {
+            return;
+        }
         let discoveries = self.queue.iter();
         let at = discoveries
             .take_while(|job| matches!(job, Job::Discover { .. }))
@@ -113,8 +120,12 @@ impl Rest {
         self.queue.insert(at, Job::Discover { address });
     }
 
+    /// No history is queued or in flight. Discoveries do not count, or failing ones
+    /// would keep routine refreshes out for good.
     pub fn is_idle(&self) -> bool {
-        self.queue.is_empty() && self.request.is_none()
+        let in_flight = self.request.as_ref().map(|(job, _)| job);
+        let mut jobs = self.queue.iter().chain(in_flight);
+        jobs.all(|job| matches!(job, Job::Discover { .. }))
     }
 
     /// Cancel stale work, including discovery still in flight during unsubscribe.

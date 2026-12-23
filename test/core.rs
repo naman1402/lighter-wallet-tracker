@@ -236,6 +236,17 @@ mod merge_trades {
     }
 
     #[test]
+    fn keeps_the_copy_of_a_fill_that_carries_realized_pnl() {
+        let streamed = fill(1, 10, 20, "-2", "0");
+        let from_rest = Trade {
+            bid_account_pnl: Some(dec("-0.05")),
+            ..streamed.clone()
+        };
+        let merged = merge_trades([(10, [&streamed, &from_rest])], 9);
+        assert_eq!(merged[0].trade.bid_account_pnl, Some(dec("-0.05")));
+    }
+
+    #[test]
     fn keeps_the_liquidation_kind() {
         let merged = merge_trades([(20, [&internal_liquidation()])], 9);
         assert_eq!(merged[0].trade.kind, TradeType::Liquidation);
@@ -283,6 +294,17 @@ mod position_action {
             let merged = merge_trades([(20, [&fill(1, 10, 20, taker, maker)])], 1);
             assert_eq!(merged[0].action, Some(expected), "maker held {maker}");
         }
+    }
+
+    #[test]
+    fn of_a_buying_maker_follows_the_makers_prior_size() {
+        // The bid is the maker here: short 2 before buying 2, while the selling taker was long 1.
+        let trade = Trade {
+            is_maker_ask: false,
+            ..fill(1, 10, 20, "1", "-2")
+        };
+        let merged = merge_trades([(10, [&trade])], 1);
+        assert_eq!(merged[0].action, Some(PositionAction::Close));
     }
 
     #[test]
@@ -587,6 +609,55 @@ mod wallet_pnl {
             let pnl = WalletPnl::new(charts, Resolution::Day, 0, 2 * DAY);
             assert!(!pnl.complete, "only days {days:?} of 0 to 2");
         }
+    }
+
+    /// Hourly points of one account, as (timestamp, cumulative perp PnL, volume).
+    fn hourly(points: &[(i64, &str, &str)], start: i64, end: i64) -> WalletPnl {
+        let points = points
+            .iter()
+            .map(|&(t, pnl, volume)| point(t, pnl, "0", volume));
+        let charts = BTreeMap::from([(1, points.collect())]);
+        WalletPnl::new(charts, Resolution::Hour, start, end)
+    }
+
+    #[test]
+    fn period_ending_on_a_boundary_leaves_out_the_trading_after_it() {
+        let later = [(0, "100", "9"), (3600, "110", "20"), (3610, "70", "500")];
+        let pnl = hourly(&later, 0, 3600);
+        let change = pnl.change.unwrap();
+        assert_eq!(
+            (change.perp, change.volume, pnl.complete),
+            (dec("10"), dec("20"), true)
+        );
+    }
+
+    #[test]
+    fn is_incomplete_when_a_past_period_ends_seconds_after_a_boundary() {
+        let pnl = hourly(&[(0, "1", "0"), (3600, "2", "1")], 0, 3630);
+        assert!(!pnl.complete, "30 s after the last point are not covered");
+    }
+
+    #[test]
+    fn is_incomplete_when_one_account_is_stale_beside_a_fresh_one() {
+        let stale = vec![
+            point(0, "1", "0", "0"),
+            point(3600, "1", "0", "0"),
+            point(3700, "1", "0", "0"),
+        ];
+        let fresh = vec![
+            point(0, "1", "0", "0"),
+            point(3600, "1", "0", "0"),
+            point(4005, "1", "0", "0"),
+        ];
+        let charts = BTreeMap::from([(1, stale), (2, fresh)]);
+        let pnl = WalletPnl::new(charts, Resolution::Hour, 0, 4000);
+        assert!(!pnl.complete, "account 1 ends 300 s early");
+    }
+
+    #[test]
+    fn is_incomplete_when_only_the_baseline_is_missing() {
+        let pnl = hourly(&[(3600, "1", "0"), (7200, "2", "1")], 0, 7200);
+        assert!(!pnl.complete);
     }
 
     #[test]

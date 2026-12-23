@@ -353,7 +353,8 @@ impl Manager {
         };
         wallet.resolved = true;
         wallet.error = None;
-        wallet.omitted.clear();
+        // Counted from the answer: the request may have waited in the queue for minutes.
+        wallet.due = Instant::now() + RECONCILE_AFTER;
         let mut live = Vec::new();
         for account in accounts {
             let id = account.account_index;
@@ -364,7 +365,9 @@ impl Manager {
                 let tracked = TrackedAccount::new(address.to_owned(), account);
                 self.accounts.insert(id, tracked);
                 self.stream.subscribe(id);
-            } else {
+                wallet.omitted.retain(|omitted| *omitted != id);
+            } else if !wallet.omitted.contains(&id) {
+                // Stays listed until admitted: a short answer does not prove it is gone.
                 wallet.omitted.push(id);
             }
         }
@@ -422,7 +425,7 @@ impl Manager {
         }
     }
 
-    /// Retries every failed discovery that is due. One routine refresh waits for idle REST.
+    /// Retries every failed discovery that is due. One routine refresh waits until no history is queued.
     fn reconcile(&mut self) {
         let now = Instant::now();
         let idle = self.rest.is_idle();

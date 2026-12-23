@@ -1,6 +1,6 @@
 //! Read-only access to Lighter Core: REST history and the account WebSocket.
 //!
-//! Prices, sizes and PnL are exact [`rust_decimal::Decimal`]s. Public limits are
+//! Prices, sizes and PnL are [`rust_decimal::Decimal`]s, exact up to 28 significant digits. Public limits are
 //! 60 REST requests and 200 WebSocket messages per minute per IP; pacing is the
 //! caller's job.
 

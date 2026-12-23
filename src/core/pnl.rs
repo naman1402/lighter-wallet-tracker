@@ -64,11 +64,13 @@ impl WalletPnl {
         let baseline = start - start % bucket;
         let final_bucket = end - end % bucket;
         let is_live = |t: i64| t % bucket != 0;
+        // A period ending on a boundary has its own point there. Anything later is the next bucket's trading.
+        let slack = if end == final_bucket { 0 } else { LIVE_SLACK };
         for points in accounts.values_mut() {
             points.retain(|p| {
                 let t = p.timestamp;
                 // Lighter appends the live point even to a period that ended long ago.
-                t >= baseline && (t <= end || (is_live(t) && t <= end.saturating_add(LIVE_SLACK)))
+                t >= baseline && (t <= end || (is_live(t) && t <= end.saturating_add(slack)))
             });
         }
         // Each account's live point is stamped seconds apart, so give them all the latest time.
@@ -77,15 +79,16 @@ impl WalletPnl {
         let align = |p: &PnlPoint| live.filter(|_| is_live(p.timestamp)).unwrap_or(p.timestamp);
 
         let chart = sum_charts(&accounts, align);
-        let latest = live.unwrap_or(final_bucket);
+        // Judged on each account's own last point, so a fresh account cannot vouch for a stale one.
+        let reaches_end = |t: i64| match live {
+            Some(_) => is_live(t) && t.saturating_add(LIVE_SLACK) >= end,
+            None => t == end,
+        };
         let complete = !accounts.is_empty()
-            && latest.saturating_add(LIVE_SLACK) >= end
             && accounts.values().all(|points| {
                 points.len() >= 2
                     && points[0].timestamp == baseline
-                    && points
-                        .last()
-                        .is_some_and(|p| p.timestamp >= final_bucket && align(p) == latest)
+                    && points.last().is_some_and(|p| reaches_end(p.timestamp))
                     && points
                         .windows(2)
                         .all(|pair| (1..=bucket).contains(&(pair[1].timestamp - pair[0].timestamp)))

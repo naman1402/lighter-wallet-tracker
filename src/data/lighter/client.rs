@@ -48,6 +48,7 @@ impl Client {
     }
 
     /// The main account and every subaccount of an L1 address, across all pages.
+    /// Empty when Lighter does not know the address.
     pub async fn accounts_by_l1_address(&self, address: &str) -> Result<Vec<Account>, Error> {
         let mut accounts = Vec::new();
         let mut cursor: Option<String> = None;
@@ -55,7 +56,11 @@ impl Client {
         loop {
             let mut query = vec![("by", "l1_address"), ("value", address)];
             query.extend(cursor.as_deref().map(|c| ("cursor", c)));
-            let page: Page<Account> = self.get("account", &query).await?;
+            let page: Page<Account> = match self.get("account", &query).await {
+                // Only the first page can say the address is unknown. Later it is a failed page.
+                Err(Error::Api { code: 21100, .. }) if cursor.is_none() => return Ok(accounts),
+                page => page?,
+            };
             accounts.extend(page.items);
             let Some(next) = page.next_cursor else {
                 return Ok(accounts);

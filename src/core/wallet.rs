@@ -154,6 +154,7 @@ pub struct AccountTrade {
 }
 
 /// Newest fills across accounts, at most [`MAX_RECENT_TRADES`]. Costs one request per account.
+/// Reads one page each, so a page Lighter cut short can hide a newer fill of that account.
 /// For older fills, page each account with [`Client::trades`] and use [`merge_trades`].
 pub async fn recent_trades(
     client: &Client,
@@ -195,7 +196,11 @@ pub fn merge_trades<'a>(
     }
     let key =
         |&(trade, account, side): &(&Trade, i64, Side)| (Reverse(trade.trade_id), account, side);
-    merged.sort_by_key(key);
+    // Of two copies of a fill, the REST one with realized PnL comes first and is the one kept.
+    merged.sort_by_key(|row| {
+        let pnl = row.0.ask_account_pnl.or(row.0.bid_account_pnl);
+        (key(row), pnl.is_none())
+    });
     merged.dedup_by_key(|row| key(row));
     merged
         .into_iter()

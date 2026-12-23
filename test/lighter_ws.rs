@@ -181,6 +181,15 @@ mod stream {
     }
 
     #[tokio::test]
+    async fn spot_fill_keeps_its_taker_fee() {
+        let session = replay(RECORDED).await;
+        assert_eq!(
+            account_all(&session.events[2]).trades[&2049][0].taker_fee,
+            273
+        );
+    }
+
+    #[tokio::test]
     async fn server_restart_ends_with_the_close_reason() {
         let session = replay(RECORDED).await;
         assert_matches!(
@@ -258,10 +267,74 @@ mod stream {
     }
 }
 
+mod handshake {
+    use super::*;
+
+    #[tokio::test]
+    async fn waits_through_a_ping_before_the_greeting() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::Ping(Default::default())).await.unwrap();
+            ws.send(Message::text(r#"{"type":"connected"}"#))
+                .await
+                .unwrap();
+            let _ = ws.next().await;
+        });
+
+        let connected = lighter::connect(&url).await;
+
+        assert_matches!(connected, Ok(_));
+    }
+}
+
+mod keepalive {
+    use super::*;
+
+    #[tokio::test]
+    async fn pings_keep_an_answering_link_open_past_the_stale_deadline() {
+        let (url, _server) = serve(async |mut ws: Socket| {
+            // Reading is what makes tungstenite answer each ping with a pong.
+            while ws.next().await.is_some() {}
+        })
+        .await;
+        let (_connection, mut events) = lighter::connect(&url).await.unwrap();
+        tokio::time::pause();
+
+        let quiet = tokio::time::timeout(Duration::from_secs(300), events.recv()).await;
+
+        assert_matches!(quiet, Err(_), "the link was dropped");
+    }
+}
+
 mod full_event_queue {
     use super::*;
 
     const CAPACITY: usize = 4096;
+
+    #[tokio::test]
+    async fn subscribing_fails_once_the_link_is_dropped() {
+        let (url, server) = serve(async |mut ws: Socket| {
+            for _ in 0..=CAPACITY {
+                let update = r#"{"type":"update/account_all","account":8}"#;
+                ws.feed(Message::text(update)).await.unwrap();
+            }
+            ws.flush().await.unwrap();
+            let _ = ws.next().await;
+        })
+        .await;
+        let (connection, _undrained) = lighter::connect(&url).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        // The pump lets go of its side right after the socket.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_matches!(connection.subscribe(8), Err(Error::Closed(_)));
+    }
 
     /// Everything a consumer still receives after sleeping through one event too many.
     async fn overflow() -> Vec<Event> {

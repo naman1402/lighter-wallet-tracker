@@ -698,6 +698,30 @@ mod merging {
     }
 
     #[tokio::test]
+    async fn funding_from_rest_joins_the_streamed_payments() {
+        let mut lighter = Lighter::start().await;
+        lighter.accounts(WALLET, &[MAIN]);
+        let page = json!({"code": 200, "position_fundings": [
+            {"funding_id": 9, "market_id": 1, "change": "-0.5"},
+            {"funding_id": 8, "market_id": 2, "change": "0.25"},
+        ]});
+        lighter.answer(&format!("positionFunding/{MAIN}"), page);
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        let streamed = json!({"funding_id": 9, "market_id": 1, "change": "-0.5"});
+        let _socket = lighter
+            .stream_main(json!({"funding_histories": {"1": [streamed]}}))
+            .await;
+
+        let wallet = lighter
+            .until("the backfill", |w| settled(&w.accounts[0]))
+            .await;
+
+        let funding = &wallet.accounts[0].funding;
+        let held: Vec<_> = funding.entries.keys().copied().collect();
+        assert_eq!((held, funding.coverage), (vec![8, 9], Coverage::Continuous));
+    }
+
+    #[tokio::test]
     async fn funding_payment_keeps_its_exact_amount() {
         let [main, _] = two_accounts_after_deltas().await;
 
@@ -1043,6 +1067,35 @@ mod acknowledgement {
     }
 
     #[tokio::test]
+    async fn retries_queue_behind_accounts_never_asked_for() {
+        let accounts: Vec<i64> = (MAIN..MAIN + 100).collect();
+        let (_lighter, mut socket) = Lighter::connected(&accounts).await;
+        let mut asked = Vec::new();
+
+        while asked.len() < accounts.len() {
+            let (kind, account) = socket.request().await;
+            if kind != "subscribe" {
+                continue;
+            }
+            // Only the first account goes live. The others confirm stats alone and time out.
+            if asked.is_empty() {
+                socket.acknowledge(account, json!({}));
+            } else {
+                socket.send(json!({"type":"subscribed/user_stats","channel":format!("user_stats:{account}"),"stats":{}}));
+            }
+            asked.push(account);
+        }
+
+        asked.sort_unstable();
+        asked.dedup();
+        assert_eq!(
+            asked.len(),
+            accounts.len(),
+            "distinct accounts in the first 100 requests"
+        );
+    }
+
+    #[tokio::test]
     async fn unconfirmed_account_is_asked_again_without_disturbing_the_rest() {
         let (_lighter, mut socket, ignored) = half_confirmed().await;
 
@@ -1292,8 +1345,11 @@ mod discovery {
             Lighter::tracking(json!({"trades": {"0": [fill(40, MAIN)]}}), trades([10], "")).await;
         lighter.answer(&format!("trades/{MAIN}"), trades(10..=40, ""));
         let failing = format!("account/{OTHER}");
-        lighter.answer_with(&failing, 500, internal_error());
-        lighter.tracker.subscribe(OTHER).await.unwrap();
+        // Two of them, so one is always queued or in flight.
+        for wallet in [OTHER, "0x2222222222222222222222222222222222222222"] {
+            lighter.answer_with(&format!("account/{wallet}"), 500, internal_error());
+            lighter.tracker.subscribe(wallet).await.unwrap();
+        }
 
         pass(Duration::from_secs(900)).await;
 
@@ -1303,6 +1359,35 @@ mod discovery {
             coverage == Coverage::Continuous && attempts > 1,
             "{coverage:?} after {attempts} failing attempts"
         );
+    }
+
+    #[tokio::test]
+    async fn retries_do_not_pile_up_during_an_outage() {
+        let lighter = Lighter::start().await;
+        let wallets: Vec<String> = (0..12).map(|i| format!("0x{i:040x}")).collect();
+        for wallet in &wallets {
+            lighter.answer_with(&format!("account/{wallet}"), 500, internal_error());
+            lighter.tracker.subscribe(wallet).await.unwrap();
+        }
+        pass(Duration::from_secs(900)).await;
+        let asked = |wallet: &String| lighter.requested(&format!("account/{wallet}"));
+        let during: Vec<_> = wallets.iter().map(asked).collect();
+        for wallet in &wallets {
+            lighter.answer(
+                &format!("account/{wallet}"),
+                json!({"code": 200, "accounts": []}),
+            );
+        }
+
+        // Shorter than the five minutes after which a resolved wallet is looked up again.
+        pass(Duration::from_secs(280)).await;
+
+        let after = wallets.iter().map(asked);
+        let most = after
+            .zip(during)
+            .map(|(after, during)| after - during)
+            .max();
+        assert_eq!(most, Some(1), "lookups of one wallet once Lighter was back");
     }
 
     #[tokio::test]
@@ -1393,6 +1478,21 @@ mod limits {
 
         let wallet = lighter.until("the accounts", |w| w.resolved).await;
         assert_eq!((wallet.accounts.len(), wallet.omitted), (200, vec![201]));
+    }
+
+    #[tokio::test]
+    async fn omitted_account_stays_listed_after_a_short_answer() {
+        let lighter = Lighter::start().await;
+        let key = format!("account/{WALLET}");
+        lighter.accounts(WALLET, &(1..=201).collect::<Vec<_>>());
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        lighter.until("the accounts", |w| w.resolved).await;
+        lighter.answer(&key, json!({"code": 200, "accounts": []}));
+
+        pass(Duration::from_secs(330)).await;
+
+        let lookups = lighter.requested(&key);
+        assert_eq!((lookups, lighter.wallet().await.omitted), (2, vec![201]));
     }
 
     #[tokio::test]

@@ -11,10 +11,7 @@ pub fn normalize_address(address: &str) -> Option<String> {
 
 /// Resolve a validated wallet, excluding pools and accounts owned by other addresses.
 pub async fn trading_accounts(client: &Client, address: &str) -> Result<Vec<Account>, Error> {
-    let mut accounts = match client.accounts_by_l1_address(address).await {
-        Err(Error::Api { code: 21100, .. }) => return Ok(Vec::new()),
-        result => result?,
-    };
+    let mut accounts = client.accounts_by_l1_address(address).await?;
     accounts.retain(|a| a.account_type <= 1 && a.l1_address.eq_ignore_ascii_case(address));
     accounts.sort_unstable_by_key(|a| a.account_index);
     accounts.dedup_by_key(|a| a.account_index);

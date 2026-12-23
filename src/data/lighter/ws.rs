@@ -23,6 +23,8 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 /// No frame at all, not even a pong, for this long means the link is dead.
 const STALE_AFTER: Duration = Duration::from_secs(90);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A peer that stops reading would otherwise block the pump, and with it the stale check.
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Events held for a slow consumer before the connection is dropped as lagging.
 const EVENT_BUFFER: usize = 4096;
 
@@ -107,16 +109,19 @@ async fn handshake(url: &str) -> Result<Socket, Error> {
         .insert(USER_AGENT, HeaderValue::from_static(super::AGENT));
     let (mut socket, _) = connect_async(request).await?;
     // A draining server accepts and then closes with 1012, so only the greeting proves the socket works.
-    match socket.next().await {
-        Some(Ok(Message::Text(text)))
-            if serde_json::from_str::<Envelope>(&text)?.kind == "connected" =>
-        {
-            Ok(socket)
-        }
-        Some(Ok(Message::Close(frame))) => Err(closed(frame)),
-        Some(Ok(other)) => Err(Error::Closed(format!("expected greeting, got {other}"))),
-        Some(Err(err)) => Err(err.into()),
-        None => Err(Error::Closed("closed before greeting".into())),
+    loop {
+        return match socket.next().await {
+            Some(Ok(Message::Text(text)))
+                if serde_json::from_str::<Envelope>(&text)?.kind == "connected" =>
+            {
+                Ok(socket)
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            Some(Ok(Message::Close(frame))) => Err(closed(frame)),
+            Some(Ok(other)) => Err(Error::Closed(format!("expected greeting, got {other}"))),
+            Some(Err(err)) => Err(err.into()),
+            None => Err(Error::Closed("closed before greeting".into())),
+        };
     }
 }
 
@@ -131,6 +136,8 @@ async fn run(
         }
         Err(reason) => {
             drop(socket);
+            // Subscribing must fail from now on, even while the consumer still drains events.
+            drop(commands);
             // The consumer may be gone already; nothing left to tell then.
             let _ = events.send(Event::Disconnected(reason)).await;
         }
@@ -149,7 +156,7 @@ async fn pump(
         tokio::select! {
             command = commands.recv() => {
                 let Some(text) = command else { return Ok(()) };
-                socket.send(Message::text(text)).await?;
+                send(socket, Message::text(text)).await?;
             }
             frame = socket.next() => {
                 let frame = frame.ok_or_else(|| Error::Closed("stream ended".into()))??;
@@ -162,7 +169,7 @@ async fn pump(
                             Err(TrySendError::Full(_)) => return Err(Error::Closed("event consumer lagging".into())),
                             Err(TrySendError::Closed(_)) => return Ok(()),
                         },
-                        Incoming::Ping => socket.send(Message::text(r#"{"type":"pong"}"#)).await?,
+                        Incoming::Ping => send(socket, Message::text(r#"{"type":"pong"}"#)).await?,
                         Incoming::Ignored => {}
                     },
                     Message::Close(frame) => return Err(closed(frame)),
@@ -171,13 +178,18 @@ async fn pump(
                 }
             }
             _ = keepalive.tick() => {
-                if last_frame.elapsed() > STALE_AFTER {
+                if last_frame.elapsed() >= STALE_AFTER {
                     return Err(Error::Closed("no frames from server".into()));
                 }
-                socket.send(Message::Ping(Default::default())).await?;
+                send(socket, Message::Ping(Default::default())).await?;
             }
         }
     }
+}
+
+async fn send(socket: &mut Socket, message: Message) -> Result<(), Error> {
+    let sent = timeout(SEND_TIMEOUT, socket.send(message)).await;
+    Ok(sent.map_err(|_| Error::Closed("send timed out".into()))??)
 }
 
 fn closed(frame: Option<CloseFrame>) -> Error {
