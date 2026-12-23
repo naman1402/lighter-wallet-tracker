@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["query", "rustls"] }
 rust_decimal = { version = "1.43", features = ["serde-with-arbitrary-precision"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
@@ -31,3 +32,7 @@ path = "test/core.rs"
 [[test]]
 name = "tracker"
 path = "test/tracker.rs"
+
+[[test]]
+name = "api"
+path = "test/api.rs"

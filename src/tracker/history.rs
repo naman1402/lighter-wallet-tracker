@@ -5,7 +5,8 @@ const MAX_ENTRIES: usize = 500;
 
 /// Whether entries may be missing between the oldest and newest ones held.
 /// Never a claim about activity before the oldest entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Coverage {
     /// REST has not caught up with the stream yet.
     Syncing,

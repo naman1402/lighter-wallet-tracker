@@ -19,8 +19,15 @@ subaccounts. Never sign transactions, submit orders or request private keys.
 
 ## Layout and decisions
 
-- `src/lib.rs` exposes the backend modules. The binary in `src/main.rs` is
-  a placeholder until the HTTP API is implemented.
+- `src/lib.rs` exposes the backend modules. `src/main.rs` starts the tracker
+  and the API on mainnet. Its settings are constants; the bind address is the
+  optional first argument. No environment variables.
+- `api/` is a thin axum layer with no state or business logic of its own:
+  `app` (shared state, serve), `route`, `handler`, `ws`, `errors`, `types`.
+  It serves tracked wallets only and has no authentication. Wallet, trade and funding
+  answers come from tracker memory. PnL costs one unpaced Lighter request
+  per account. The WebSocket sends a snapshot again after a resync or lag.
+  Keep its tests few: one per route family, over real sockets.
 - `data/lighter/` owns REST and WebSocket transport, cursors, keepalives,
   payloads and upstream errors. Keep `data/mod.rs` exports only.
 - `core/` exposes stateless `portfolio`, `recent_trades` and `wallet_pnl`

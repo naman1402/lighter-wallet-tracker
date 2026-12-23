@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::Error;
@@ -11,11 +12,13 @@ const LIMIT: &str = "100";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// PnL chart bucket. Lighter serves hourly points for about the last 10 days only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Resolution {
     /// One point per hour.
+    #[serde(rename = "1h")]
     Hour,
     /// One point per UTC day.
+    #[serde(rename = "1d")]
     Day,
 }
 

@@ -8,7 +8,7 @@ use crate::data::lighter::{Client, Error, PnlPoint, Resolution};
 const LIVE_SLACK: i64 = 60;
 
 /// Trading result of a period in USDC. Transfers, staking and pools are not in it.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct PnlChange {
     /// Change in cumulative perp trading PnL.
     pub perp: Decimal,
@@ -35,7 +35,7 @@ impl PnlChange {
 }
 
 /// Trading PnL of a wallet over a period.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct WalletPnl {
     /// Lighter's points by account index, clipped to the period. Empty means no data, not zero PnL.
     pub accounts: BTreeMap<i64, Vec<PnlPoint>>,

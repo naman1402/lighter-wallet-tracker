@@ -60,6 +60,16 @@ mod decoding {
     }
 
     #[test]
+    fn trade_is_served_with_its_order_ids_as_strings() {
+        let trade = Trade {
+            ask_id: 577023702445793741,
+            ..Trade::default()
+        };
+        let served = serde_json::to_value(trade).unwrap();
+        assert_eq!(served["ask_id"], "577023702445793741");
+    }
+
+    #[test]
     fn pnl_point_keeps_its_sign_and_is_not_rounded_as_a_float() {
         let page: Page<PnlPoint> = serde_json::from_str(include_str!("fixtures/pnl.json")).unwrap();
         assert_eq!(page.items[11].trade_spot_pnl, dec("-2.5"));

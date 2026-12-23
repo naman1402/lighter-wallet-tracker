@@ -6,9 +6,11 @@
 //! - [`data`] talks to Lighter over REST and WebSocket and defines its records.
 //! - [`core`] answers one-off questions: holdings, recent trades and period PnL.
 //! - [`tracker`] keeps subscribed wallets current in memory and streams their changes.
+//! - [`api`] serves the tracked wallets over HTTP and WebSocket.
 
 #![deny(missing_docs)]
 
+pub mod api;
 pub mod core;
 pub mod data;
 pub mod tracker;

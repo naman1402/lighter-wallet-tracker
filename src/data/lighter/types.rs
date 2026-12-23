@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Lighter sends `null` for some empty collections, which `default` alone does not cover.
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -16,6 +16,11 @@ where
     T: Default + Deserialize<'de>,
 {
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Order IDs exceed the 2^53 that JSON readers such as JavaScript keep exact.
+fn as_string<S: Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(id)
 }
 
 /// One page of a cursor-paged list. Pass `next_cursor` back unchanged; `None` is the last page.
@@ -43,7 +48,7 @@ pub(crate) struct ResultCode {
 }
 
 /// A trading account: the main account of a wallet or one of its subaccounts.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Account {
     /// Lighter account ID. Fills, funding, PnL and the stream are keyed by it.
@@ -73,7 +78,7 @@ pub struct Account {
 }
 
 /// A perp position of one account in one market.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Position {
     /// Perp market ID.
@@ -105,7 +110,7 @@ pub struct Position {
 }
 
 /// A spot balance of one account.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Asset {
     /// Spot asset ID.
@@ -123,7 +128,7 @@ pub struct Asset {
 }
 
 /// A fill. Both legs share `trade_id`; the account is the ask (seller) or bid (buyer).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Trade {
     /// Increasing ID that orders and deduplicates fills.
@@ -145,9 +150,11 @@ pub struct Trade {
     pub price: Decimal,
     /// Size times price, in USDC.
     pub usd_amount: Decimal,
-    /// Order ID of the selling order.
+    /// Order ID of the selling order. Serialized as a string.
+    #[serde(serialize_with = "as_string")]
     pub ask_id: u64,
-    /// Order ID of the buying order.
+    /// Order ID of the buying order. Serialized as a string.
+    #[serde(serialize_with = "as_string")]
     pub bid_id: u64,
     /// Account index of the seller.
     pub ask_account_id: i64,
@@ -185,7 +192,7 @@ pub struct Trade {
 }
 
 /// How a fill came about.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TradeType {
     /// Order book fill.
@@ -203,7 +210,7 @@ pub enum TradeType {
 }
 
 /// The kind of market a fill happened in.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MarketKind {
     /// Perpetual futures.
@@ -219,7 +226,7 @@ pub enum MarketKind {
 }
 
 /// One funding payment on a perp position.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct PositionFunding {
     /// Unix seconds.
@@ -241,7 +248,7 @@ pub struct PositionFunding {
 }
 
 /// Direction of a position.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PositionSide {
     /// Long position.
@@ -255,7 +262,7 @@ pub enum PositionSide {
 }
 
 /// One PnL chart point. PnL is cumulative, so take differences for a period.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct PnlPoint {
     /// Unix seconds; the last point can be a partial, current one.
@@ -269,7 +276,7 @@ pub struct PnlPoint {
 }
 
 /// `account_all` snapshot or delta. Map keys are market IDs, or asset IDs for `assets`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AccountAll {
     /// Account index.
@@ -290,7 +297,7 @@ pub struct AccountAll {
 }
 
 /// `user_stats` collateral and margin figures.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct UserStats {
     /// Includes isolated margin, unlike `Account::collateral`.
@@ -312,7 +319,7 @@ pub struct UserStats {
 }
 
 /// The cross-margin part of [`UserStats`].
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct CrossStats {
     /// Cross collateral, the figure REST reports on the account.

@@ -21,7 +21,7 @@ pub enum Error {
 }
 
 /// USDC totals of one account or a whole wallet.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct Totals {
     /// Lighter's total asset value. Never add spot margin a second time.
     pub perp_equity: Decimal,
@@ -116,7 +116,8 @@ pub async fn portfolio(client: &Client, address: &str) -> Result<Portfolio, Erro
 }
 
 /// Which side of a fill the account took.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     /// The account was the bid.
     Buy,
@@ -125,7 +126,8 @@ pub enum Side {
 }
 
 /// What a perp fill did to the account's position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PositionAction {
     /// From no position to one.
     Open,
@@ -140,7 +142,7 @@ pub enum PositionAction {
 }
 
 /// One account's side of a fill. A trade inside the wallet yields one per side.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AccountTrade {
     /// The account this row belongs to.
     pub account_index: i64,
