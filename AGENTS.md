@@ -8,6 +8,8 @@ subaccounts. Never sign transactions, submit orders or request private keys.
 
 - Use Rust 2024. Run `make build` to format and build, then `make test`.
 - Check `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings`.
+- Before writing or reviewing Rust, read `.agents/skills/rust-best-practices`
+  and `.agents/skills/rust-async-patterns` and apply them.
 - Register integration tests in the singular `test/` directory with explicit
   `[[test]]` entries in Cargo.toml. Keep CI tests offline.
 - Only the main agent commits, after review. Use one-line commit messages
