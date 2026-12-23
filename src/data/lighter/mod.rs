@@ -17,16 +17,14 @@ pub use ws::{Connection, Event, connect};
 
 /// Mainnet REST base URL.
 pub const MAINNET_API: &str = "https://mainnet.zklighter.elliot.ai";
-/// Testnet REST base URL.
-pub const TESTNET_API: &str = "https://api.testnet.lighter.xyz";
 /// Mainnet read-only WebSocket URL.
 pub const MAINNET_WS: &str = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true";
-/// Testnet read-only WebSocket URL.
-pub const TESTNET_WS: &str = "wss://api.testnet.lighter.xyz/stream?readonly=true";
 
 /// Errors from the Lighter REST client and WebSocket.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("PnL requires 0 <= start <= end in Unix seconds")]
+    InvalidTimeRange,
     #[error("http request failed: {0}")]
     Http(#[from] reqwest::Error),
     /// Non-2xx response without a Lighter error body (proxy errors, outages).

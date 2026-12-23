@@ -1,7 +1,7 @@
 //! Lighter payloads, shared by REST and WebSocket.
 //!
-//! Lighter omits fields that are zero or empty, so every struct decodes missing
-//! fields as their default. `Option` marks values whose absence means unknown
+//! Lighter omits fields that are zero or empty, so payload fields use defaults.
+//! A response must still include its list, even when empty. `Option` marks values whose absence means unknown
 //! or unchanged rather than zero.
 
 use std::collections::BTreeMap;
@@ -13,7 +13,6 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Page<T> {
     #[serde(
-        default = "Vec::new",
         alias = "accounts",
         alias = "trades",
         alias = "position_fundings",
@@ -22,10 +21,6 @@ pub struct Page<T> {
     pub items: Vec<T>,
     #[serde(default)]
     pub next_cursor: Option<String>,
-    #[serde(default)]
-    pub(crate) code: Option<i64>,
-    #[serde(default)]
-    pub(crate) message: String,
 }
 
 /// Lighter's error body: `{"code": 21103, "message": "..."}`.
@@ -60,7 +55,7 @@ pub struct Account {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Position {
-    pub market_id: u16,
+    pub market_id: i64,
     pub symbol: String,
     /// 1 long, -1 short; `position` is the unsigned size.
     pub sign: i8,
@@ -97,7 +92,7 @@ pub struct Trade {
     pub tx_hash: String,
     #[serde(rename = "type")]
     pub kind: TradeType,
-    pub market_id: u16,
+    pub market_id: i64,
     pub market_symbol: String,
     pub market_kind: MarketKind,
     pub size: Decimal,
@@ -158,7 +153,7 @@ pub enum MarketKind {
 pub struct PositionFunding {
     /// Unix seconds.
     pub timestamp: i64,
-    pub market_id: u16,
+    pub market_id: i64,
     pub funding_id: i64,
     /// Signed USDC for the account: negative means it paid.
     pub change: Decimal,
@@ -200,9 +195,9 @@ pub struct AccountAll {
     pub account: i64,
     /// On a delta, `None` means unchanged, never an empty portfolio.
     pub assets: Option<BTreeMap<u16, Asset>>,
-    pub positions: BTreeMap<u16, Position>,
-    pub trades: BTreeMap<u16, Vec<Trade>>,
-    pub funding_histories: BTreeMap<u16, Vec<PositionFunding>>,
+    pub positions: BTreeMap<i64, Position>,
+    pub trades: BTreeMap<i64, Vec<Trade>>,
+    pub funding_histories: BTreeMap<i64, Vec<PositionFunding>>,
     /// Unix microseconds.
     pub transaction_time: Option<i64>,
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -21,13 +22,6 @@ impl Resolution {
         match self {
             Self::Hour => "1h",
             Self::Day => "1d",
-        }
-    }
-
-    fn seconds(self) -> i64 {
-        match self {
-            Self::Hour => 3_600,
-            Self::Day => 86_400,
         }
     }
 }
@@ -59,16 +53,21 @@ impl Client {
     pub async fn accounts_by_l1_address(&self, address: &str) -> Result<Vec<Account>, Error> {
         let mut accounts = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
         loop {
             let mut query = vec![("by", "l1_address"), ("value", address)];
             query.extend(cursor.as_deref().map(|c| ("cursor", c)));
             let page: Page<Account> = self.get("account", &query).await?;
             accounts.extend(page.items);
-            // A repeated cursor would loop forever, so treat it as the end.
-            match page.next_cursor {
-                Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
-                _ => return Ok(accounts),
+            let Some(next) = page.next_cursor else {
+                return Ok(accounts);
+            };
+            if !seen.insert(next.clone()) {
+                return Err(Error::Decode(serde::de::Error::custom(
+                    "repeated account cursor",
+                )));
             }
+            cursor = Some(next);
         }
     }
 
@@ -122,7 +121,9 @@ impl Client {
         end: i64,
     ) -> Result<Vec<PnlPoint>, Error> {
         let index = account_index.to_string();
-        let count_back = ((end - start) / resolution.seconds() + 1).to_string();
+        if start < 0 || end < start {
+            return Err(Error::InvalidTimeRange);
+        }
         let (start, end) = (start.to_string(), end.to_string());
         let query = [
             ("by", "index"),
@@ -130,7 +131,7 @@ impl Client {
             ("resolution", resolution.as_str()),
             ("start_timestamp", start.as_str()),
             ("end_timestamp", end.as_str()),
-            ("count_back", count_back.as_str()),
+            ("count_back", "0"), // Required even when the explicit range takes precedence.
             ("ignore_transfers", "false"),
         ];
         Ok(self.get("pnl", &query).await?.items)
@@ -149,25 +150,23 @@ impl Client {
             .await?;
         let status = response.status();
         let body = response.bytes().await?;
-        if !status.is_success() {
-            return Err(match serde_json::from_slice::<ResultCode>(&body) {
-                Ok(err) => Error::Api {
-                    code: err.code,
-                    message: err.message,
-                },
-                Err(_) => Error::Status {
+        let result = match serde_json::from_slice::<ResultCode>(&body) {
+            Ok(result) => result,
+            Err(_) if !status.is_success() => {
+                return Err(Error::Status {
                     status: status.as_u16(),
-                    body: String::from_utf8_lossy(&body).into_owned(),
-                },
+                    body: String::from_utf8_lossy(&body[..body.len().min(512)]).into_owned(),
+                });
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if !status.is_success() || result.code != 200 {
+            return Err(Error::Api {
+                code: result.code,
+                message: result.message,
             });
         }
         let mut page: Page<T> = serde_json::from_slice(&body)?;
-        if let Some(code) = page.code.filter(|&code| code != 200) {
-            return Err(Error::Api {
-                code,
-                message: page.message,
-            });
-        }
         page.next_cursor = page.next_cursor.filter(|cursor| !cursor.is_empty());
         Ok(page)
     }

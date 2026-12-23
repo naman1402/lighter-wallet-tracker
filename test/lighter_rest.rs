@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use lighter_wallet_tracker::data::lighter::{
-    Account, Client, Error, MarketKind, Page, PnlPoint, PositionFunding, PositionSide, Trade,
-    TradeType,
+    Account, Client, Error, MarketKind, Page, PnlPoint, PositionFunding, PositionSide, Resolution,
+    Trade, TradeType,
 };
 use rust_decimal::Decimal;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,30 +13,38 @@ fn dec(value: &str) -> Decimal {
     Decimal::from_str(value).unwrap()
 }
 
-/// Answers one HTTP request with `status` and `body`; the task returns the request line.
-async fn serve_once(status: &'static str, body: &'static str) -> (String, JoinHandle<String>) {
+async fn serve(
+    status: &'static str,
+    bodies: Vec<&'static str>,
+) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0; 4096];
-        while !request.ends_with(b"\r\n\r\n") {
-            let read = stream.read(&mut chunk).await.unwrap();
-            assert_ne!(read, 0, "client hung up mid-request");
-            request.extend_from_slice(&chunk[..read]);
+        let mut requests = Vec::new();
+        for body in bodies {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            while !request.ends_with(b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(read, 0, "client hung up mid-request");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            requests.push(
+                String::from_utf8(request)
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+            );
         }
-        let response = format!(
-            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(response.as_bytes()).await.unwrap();
-        String::from_utf8(request)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .to_owned()
+        requests
     });
     (host, server)
 }
@@ -112,7 +120,7 @@ fn funding_keeps_signed_change_and_side() {
 
 #[tokio::test]
 async fn trades_request_filters_perp_and_spot_and_passes_cursor() {
-    let (host, server) = serve_once("200 OK", include_str!("fixtures/trades.json")).await;
+    let (host, server) = serve("200 OK", vec![include_str!("fixtures/trades.json")]).await;
 
     let page = Client::new(&host)
         .unwrap()
@@ -121,7 +129,7 @@ async fn trades_request_filters_perp_and_spot_and_passes_cursor() {
         .unwrap();
 
     assert_eq!(
-        server.await.unwrap(),
+        server.await.unwrap()[0],
         "GET /api/v1/trades?account_index=46671&market_type=perp%2Cspot&sort_by=trade_id&limit=100&cursor=abc%3D HTTP/1.1"
     );
     assert_eq!(page.items.len(), 2);
@@ -129,17 +137,54 @@ async fn trades_request_filters_perp_and_spot_and_passes_cursor() {
 
 #[tokio::test]
 async fn lighter_error_body_becomes_api_error() {
-    let (host, _server) = serve_once(
-        "400 Bad Request",
-        r#"{"code":21103,"message":"invalid account l1 address"}"#,
+    for status in ["400 Bad Request", "200 OK"] {
+        let (host, _server) = serve(
+            status,
+            vec![r#"{"code":21103,"message":"invalid account l1 address"}"#],
+        )
+        .await;
+        let err = Client::new(&host)
+            .unwrap()
+            .accounts_by_l1_address("0xbad")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Api { code: 21103, .. }), "{err:?}");
+    }
+}
+
+#[tokio::test]
+async fn empty_trade_page_and_missing_list_are_distinct() {
+    let (host, _server) = serve(
+        "200 OK",
+        vec![r#"{"code":200,"trades":[]}"#, r#"{"code":200}"#],
     )
     .await;
+    let client = Client::new(&host).unwrap();
+    assert!(client.trades(1, None).await.unwrap().items.is_empty());
+    assert!(matches!(
+        client.trades(1, None).await,
+        Err(Error::Decode(_))
+    ));
+}
 
-    let err = Client::new(&host)
+#[tokio::test]
+async fn repeated_account_cursor_rejects_incomplete_wallet() {
+    let page = r#"{"code":200,"accounts":[{"account_index":134}],"next_cursor":"a"}"#;
+    let (host, server) = serve("200 OK", vec![page, page]).await;
+    let result = Client::new(&host)
         .unwrap()
-        .accounts_by_l1_address("0xbad")
+        .accounts_by_l1_address("0x1111111111111111111111111111111111111111")
+        .await;
+    assert!(matches!(result, Err(Error::Decode(_))), "{result:?}");
+    assert!(server.await.unwrap()[1].contains("&cursor=a"));
+}
+
+#[tokio::test]
+async fn invalid_chart_range_is_rejected_locally() {
+    let client = Client::new("http://127.0.0.1:0").unwrap();
+    let err = client
+        .pnl(134, Resolution::Hour, i64::MAX, i64::MIN)
         .await
         .unwrap_err();
-
-    assert!(matches!(err, Error::Api { code: 21103, .. }), "{err:?}");
+    assert!(matches!(err, Error::InvalidTimeRange));
 }

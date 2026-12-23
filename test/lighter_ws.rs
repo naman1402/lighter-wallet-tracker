@@ -27,6 +27,7 @@ async fn stream_decodes_lighter_frames_and_reports_disconnect() {
         for line in include_str!("fixtures/ws.ndjson").lines() {
             ws.send(Message::text(line)).await.unwrap();
         }
+        ws.send(Message::text(r#"{"type":"update/account_all","account":314233,"trades":{"65536":[{"market_id":65536,"market_kind":"bo"}]}}"#)).await.unwrap();
         ws.send(Message::text(r#"{"type":"ping"}"#)).await.unwrap();
         let pong = next_json(&mut ws).await;
         ws.send(Message::text(r#"{"type":"shutdown","close_in_ms":7350}"#))
@@ -75,6 +76,7 @@ async fn stream_decodes_lighter_frames_and_reports_disconnect() {
             ..
         },
         Event::Error { code: 30005, .. },
+        Event::AccountAll { data: wide, .. },
         Event::Shutdown { close_in_ms: 7350 },
         Event::Disconnected(Error::Closed(reason)),
     ] = &received[..]
@@ -84,5 +86,43 @@ async fn stream_decodes_lighter_frames_and_reports_disconnect() {
     assert_eq!(snap.assets.as_ref().map(|assets| assets.len()), Some(3));
     assert_eq!(delta.assets, None, "null assets on a delta means unchanged");
     assert_eq!(fill.trades[&2049][0].market_kind, MarketKind::Spot);
+    assert_eq!(wide.trades[&65536][0].market_id, 65536);
     assert_eq!(reason, "1012 server shutting down");
+}
+
+#[tokio::test]
+async fn full_queue_ends_with_an_explicit_disconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.send(Message::text(r#"{"type":"connected"}"#))
+            .await
+            .unwrap();
+        for _ in 0..=4096 {
+            ws.feed(Message::text(
+                r#"{"type":"update/account_all","account":8}"#,
+            ))
+            .await
+            .unwrap();
+        }
+        ws.flush().await.unwrap();
+        // The reader drops its socket before waiting for space to report lag.
+        let _ = ws.next().await;
+    });
+    let (_connection, mut events) = lighter::connect(&url).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..4096 {
+        assert!(matches!(
+            events.recv().await,
+            Some(Event::AccountAll { .. })
+        ));
+    }
+    assert!(
+        matches!(events.recv().await, Some(Event::Disconnected(Error::Closed(reason))) if reason == "event consumer lagging")
+    );
 }

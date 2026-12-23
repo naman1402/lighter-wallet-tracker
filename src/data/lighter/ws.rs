@@ -39,6 +39,7 @@ pub enum Event {
         stats: UserStats,
     },
     /// Lighter rejected a request, e.g. 30005 invalid channel. The socket stays open.
+    /// Errors can omit the channel, so track snapshot acknowledgements separately.
     Error { code: i64, message: String },
     /// The server is draining: connect again now. This socket streams until it closes.
     Shutdown { close_in_ms: u64 },
