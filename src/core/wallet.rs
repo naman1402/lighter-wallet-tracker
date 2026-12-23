@@ -125,6 +125,15 @@ pub enum Side {
     Sell,
 }
 
+impl Side {
+    fn reported_pnl(self, trade: &Trade) -> Option<Decimal> {
+        match self {
+            Self::Buy => trade.bid_account_pnl,
+            Self::Sell => trade.ask_account_pnl,
+        }
+    }
+}
+
 /// What a perp fill did to the account's position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -150,9 +159,33 @@ pub struct AccountTrade {
     pub side: Side,
     /// `None` for spot, or when Lighter did not report the prior position.
     pub action: Option<PositionAction>,
+    /// USDC realized on this side of the fill, excluding funding. Unknown until
+    /// Lighter reports it for a reduction, close, flip or spot sale.
+    pub realized_pnl: Option<Decimal>,
     /// The record served for this account, whose realized PnL is on `side`.
     /// `kind` tells liquidations and deleveraging from regular fills.
     pub trade: Trade,
+}
+
+/// Realized PnL for exactly the returned fills, after merging and limiting.
+#[derive(Debug, serde::Serialize)]
+pub struct FillPnl {
+    /// Sum in USDC for rows with known PnL. Absent if none are known.
+    pub confirmed: Option<Decimal>,
+    /// Rows excluded from the sum because their PnL is unknown.
+    pub pending: usize,
+}
+
+impl FillPnl {
+    /// Summarizes account sides without treating a missing amount as zero.
+    pub fn of(rows: &[AccountTrade]) -> Self {
+        let confirmed = rows
+            .iter()
+            .filter_map(|row| row.realized_pnl)
+            .reduce(|a, b| a + b);
+        let pending = rows.iter().filter(|row| row.realized_pnl.is_none()).count();
+        Self { confirmed, pending }
+    }
 }
 
 /// Newest fills across accounts, at most [`MAX_RECENT_TRADES`]. Costs one request per account.
@@ -199,19 +232,24 @@ pub fn merge_trades<'a>(
     let key =
         |&(trade, account, side): &(&Trade, i64, Side)| (Reverse(trade.trade_id), account, side);
     // Of two copies of a fill, the REST one with realized PnL comes first and is the one kept.
-    merged.sort_by_key(|row| {
-        let pnl = row.0.ask_account_pnl.or(row.0.bid_account_pnl);
-        (key(row), pnl.is_none())
-    });
+    merged.sort_by_key(|row| (key(row), row.2.reported_pnl(row.0).is_none()));
     merged.dedup_by_key(|row| key(row));
     merged
         .into_iter()
         .take(limit)
-        .map(|(trade, account_index, side)| AccountTrade {
-            account_index,
-            side,
-            action: position_action(trade, side),
-            trade: trade.clone(),
+        .map(|(trade, account_index, side)| {
+            let action = position_action(trade, side);
+            let adds = matches!(
+                action,
+                Some(PositionAction::Open | PositionAction::Increase)
+            ) || (trade.market_kind == MarketKind::Spot && side == Side::Buy);
+            AccountTrade {
+                account_index,
+                side,
+                action,
+                realized_pnl: side.reported_pnl(trade).or(adds.then_some(Decimal::ZERO)),
+                trade: trade.clone(),
+            }
         })
         .collect()
 }

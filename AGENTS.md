@@ -40,6 +40,10 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   Sum interval volumes after the baseline. Check `WalletPnl.complete` before
   quoting a result. A past period is complete only if it ends on a bucket
   boundary. Exclude transfers, staking, pools and binary options.
+- Show realized fill PnL for the returned trade rows only. Use the account's
+  side, count unknown amounts as pending, and show funding separately.
+  Never present the page subtotal or the trading PnL curve as lifetime
+  realized PnL.
 
 ## Live tracking
 
