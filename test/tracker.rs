@@ -1,6 +1,7 @@
 //! Drives the tracker against a mock Lighter over real sockets. Virtual time moves
 //! only through `tick`, so pacing, backoff and timeouts pass quickly and repeatably.
 
+use std::assert_matches;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use tokio::time::{Instant, advance};
 use tokio_tungstenite::tungstenite::Message;
 
 const WALLET: &str = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+const SHOUTED_WALLET: &str = "0xABCDEFABCDEFABCDEFABCDEFABCDEFABCDEFABCD";
 const OTHER: &str = "0x1111111111111111111111111111111111111111";
 const MAIN: i64 = 7;
 const SUB: i64 = 8;
@@ -171,13 +173,59 @@ impl Lighter {
         lighter.accounts(WALLET, &[MAIN]);
         lighter.answer(&format!("trades/{MAIN}"), trades);
         lighter.tracker.subscribe(WALLET).await.unwrap();
-        let mut socket = lighter.socket().await;
-        assert_eq!(socket.subscribed().await, MAIN);
-        socket.acknowledge(MAIN, snapshot);
+        let socket = lighter.stream_main(snapshot).await;
         lighter
             .until("the first sync", |w| {
                 w.accounts[0].stats_live && settled(&w.accounts[0])
             })
+            .await;
+        (lighter, socket)
+    }
+
+    /// `tracking` an account without any activity.
+    async fn idle() -> (Self, Socket) {
+        Self::tracking(json!({}), trades([], "")).await
+    }
+
+    /// A subscribed wallet whose discovery request waits for the returned sender.
+    async fn discovering() -> (Self, oneshot::Sender<()>) {
+        let lighter = Self::start().await;
+        let key = format!("account/{WALLET}");
+        lighter.accounts(WALLET, &[MAIN]);
+        let release = lighter.hold(&key);
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        lighter.until_requested(&key, 1).await;
+        (lighter, release)
+    }
+
+    /// A discovered wallet whose new connection has confirmed nothing yet.
+    async fn connected(accounts: &[i64]) -> (Self, Socket) {
+        let mut lighter = Self::start().await;
+        lighter.accounts(WALLET, accounts);
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        let socket = lighter.socket().await;
+        (lighter, socket)
+    }
+
+    /// The tracker gave up on a first connection that never confirmed anything.
+    async fn after_a_silent_connection() -> Self {
+        let (lighter, mut silent) = Self::connected(&[MAIN]).await;
+        silent.subscribed().await;
+        silent.closed().await;
+        lighter
+    }
+
+    /// Streaming again after a loss, but REST could not show what happened since fill 10.
+    async fn with_gap() -> (Self, Socket) {
+        let (mut lighter, socket) =
+            Self::tracking(json!({"trades": {"0": [fill(10, MAIN)]}}), trades([10], "")).await;
+        lighter.answer(&format!("trades/{MAIN}"), trades([], ""));
+        drop(socket);
+        let socket = lighter
+            .stream_main(json!({"trades": {"0": [fill(40, MAIN)]}}))
+            .await;
+        lighter
+            .until("the backfill", |w| settled(&w.accounts[0]))
             .await;
         (lighter, socket)
     }
@@ -225,9 +273,21 @@ impl Lighter {
         drive("a connection", self.sockets.recv()).await.unwrap()
     }
 
+    /// The next connection, with MAIN subscribed and confirmed by `snapshot`.
+    async fn stream_main(&mut self, snapshot: Value) -> Socket {
+        let mut socket = self.socket().await;
+        assert_eq!(socket.subscribed().await, MAIN);
+        socket.acknowledge(MAIN, snapshot);
+        socket
+    }
+
+    async fn wallet(&self) -> Wallet {
+        self.tracker.snapshot(WALLET).await.unwrap()
+    }
+
     async fn until(&self, what: &str, ready: impl Fn(&Wallet) -> bool) -> Wallet {
         for _ in 0..PATIENCE {
-            let wallet = self.tracker.snapshot(WALLET).await.unwrap();
+            let wallet = self.wallet().await;
             if ready(&wallet) {
                 return wallet;
             }
@@ -313,6 +373,21 @@ fn fill_ids(account: &TrackedAccount) -> Vec<i64> {
     account.trades.entries.keys().copied().collect()
 }
 
+/// The fills held and the flag that vouches for them.
+fn history(account: &TrackedAccount) -> (Vec<i64>, Coverage) {
+    (fill_ids(account), account.trades.coverage)
+}
+
+fn sizes(account: &TrackedAccount) -> Vec<String> {
+    let positions = account.account.positions.iter();
+    positions.map(|p| p.position.to_string()).collect()
+}
+
+/// A snapshot where market 0 last traded long before market 1.
+fn quiet_market() -> Value {
+    json!({"trades": {"0": [fill(10, MAIN)], "1": [fill(150, MAIN)]}})
+}
+
 fn settled(account: &TrackedAccount) -> bool {
     account.trades.coverage != Coverage::Syncing && account.funding.coverage != Coverage::Syncing
 }
@@ -327,714 +402,1226 @@ fn new_fills(updates: &mut broadcast::Receiver<Arc<Update>>) -> Vec<i64> {
     ids
 }
 
-#[tokio::test]
-async fn subscribing_is_idempotent_and_never_waits_for_lighter() {
-    let lighter = Lighter::start().await;
-    let tracker = &lighter.tracker;
-    let _held = lighter.hold(&format!("account/{WALLET}"));
-    let shouting = WALLET.to_uppercase().replace("0X", "0x");
-
-    let (first, second, third) = tokio::join!(
-        tracker.subscribe(WALLET),
-        tracker.subscribe(&shouting),
-        tracker.subscribe(WALLET),
-    );
-    let started = [first, second, third].map(|result| u8::from(result.unwrap()));
-    assert_eq!(started.iter().sum::<u8>(), 1);
-    assert_eq!(tracker.subscribe("0x12").await, Err(Error::InvalidAddress));
-
-    lighter
-        .until_requested(&format!("account/{WALLET}"), 1)
-        .await;
-    drop(tracker.watch(WALLET).await.unwrap());
-    let wallet = tracker.snapshot(&shouting).await.unwrap();
-    assert!(!wallet.resolved && wallet.accounts.is_empty());
-    assert_eq!(tracker.list().await.unwrap(), [WALLET]);
-
-    assert_eq!(tracker.unsubscribe(WALLET).await, Ok(true));
-    assert_eq!(tracker.unsubscribe(WALLET).await, Ok(false));
-    let gone = tracker.snapshot(WALLET).await;
-    assert_eq!(gone.unwrap_err(), Error::NotSubscribed);
+/// Whether viewers were told to watch again since the last look.
+fn resynced(updates: &mut broadcast::Receiver<Arc<Update>>) -> bool {
+    let mut seen = false;
+    while let Ok(update) = updates.try_recv() {
+        seen |= matches!(&*update, Update::Resync);
+    }
+    seen
 }
 
-#[tokio::test]
-async fn accounts_stay_separate_and_deltas_merge_into_snapshots() {
-    let mut lighter = Lighter::start().await;
-    lighter.accounts(WALLET, &[MAIN, SUB]);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    let internal = json!({"trade_id": 50, "market_kind": "spot", "market_id": 2048, "ask_account_id": MAIN, "bid_account_id": SUB});
-    for _ in 0..2 {
-        let account = socket.subscribed().await;
-        socket.acknowledge(
-            account,
-            json!({
-                "assets": {"1": {"asset_id": 1, "balance": "2"}, "3": {"asset_id": 3, "balance": "30"}},
-                "positions": {"0": {"market_id": 0, "position": "1"}, "1": {"market_id": 1, "position": "5"}},
-                "trades": {"2048": [internal]},
-            }),
+mod subscribing {
+    use super::*;
+
+    #[tokio::test]
+    async fn returns_before_lighter_answers() {
+        let lighter = Lighter::start().await;
+        let _held = lighter.hold(&format!("account/{WALLET}"));
+
+        let started = drive("the subscribe", lighter.tracker.subscribe(WALLET)).await;
+
+        assert_eq!(started, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn starts_tracking_once_when_asked_concurrently_in_any_case() {
+        let lighter = Lighter::start().await;
+        let tracker = &lighter.tracker;
+
+        let (first, second, third) = tokio::join!(
+            tracker.subscribe(WALLET),
+            tracker.subscribe(SHOUTED_WALLET),
+            tracker.subscribe(WALLET),
+        );
+
+        let mut started = [first, second, third].map(Result::unwrap);
+        started.sort_unstable();
+        assert_eq!(started, [false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn rejects_an_invalid_address() {
+        let lighter = Lighter::start().await;
+
+        let result = lighter.tracker.subscribe("0x12").await;
+
+        assert_eq!(result, Err(Error::InvalidAddress));
+    }
+
+    #[tokio::test]
+    async fn lists_the_wallet_in_lowercase() {
+        let lighter = Lighter::start().await;
+
+        lighter.tracker.subscribe(SHOUTED_WALLET).await.unwrap();
+
+        assert_eq!(lighter.tracker.list().await.unwrap(), [WALLET]);
+    }
+
+    #[tokio::test]
+    async fn makes_the_wallet_readable_in_any_case() {
+        let lighter = Lighter::start().await;
+
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+
+        let wallet = lighter.tracker.snapshot(SHOUTED_WALLET).await.unwrap();
+        assert_eq!(wallet.address, WALLET);
+    }
+
+    #[tokio::test]
+    async fn leaves_the_wallet_unresolved_until_lighter_answers() {
+        let (lighter, _held) = Lighter::discovering().await;
+
+        let wallet = lighter.wallet().await;
+
+        assert_eq!((wallet.resolved, wallet.accounts.len()), (false, 0));
+    }
+
+    #[tokio::test]
+    async fn shares_one_connection_between_wallets() {
+        let mut lighter = Lighter::start().await;
+        lighter.accounts(WALLET, &[MAIN]);
+        lighter.accounts(OTHER, &[SUB]);
+
+        lighter.tracker.subscribe(OTHER).await.unwrap();
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+
+        let mut socket = lighter.socket().await;
+        let mut streamed = [socket.subscribed().await, socket.subscribed().await];
+        streamed.sort_unstable();
+        assert_eq!(streamed, [MAIN, SUB]);
+    }
+}
+
+mod unsubscribing {
+    use super::*;
+
+    /// `WALLET` streams MAIN and `OTHER` streams SUB over the same connection.
+    async fn two_wallets() -> (Lighter, Socket) {
+        let mut lighter = Lighter::start().await;
+        lighter.accounts(WALLET, &[MAIN]);
+        lighter.accounts(OTHER, &[SUB]);
+        lighter.tracker.subscribe(OTHER).await.unwrap();
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        let mut socket = lighter.socket().await;
+        for _ in 0..2 {
+            let account = socket.subscribed().await;
+            socket.acknowledge(account, json!({}));
+        }
+        lighter
+            .until("the wallet", |w| w.accounts.first().is_some_and(|a| a.live))
+            .await;
+        (lighter, socket)
+    }
+
+    #[tokio::test]
+    async fn reports_whether_the_wallet_was_tracked() {
+        let (lighter, _held) = Lighter::discovering().await;
+
+        let first = lighter.tracker.unsubscribe(WALLET).await;
+        let second = lighter.tracker.unsubscribe(WALLET).await;
+
+        assert_eq!((first, second), (Ok(true), Ok(false)));
+    }
+
+    #[tokio::test]
+    async fn forgets_the_wallet() {
+        let (lighter, _held) = Lighter::discovering().await;
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+
+        let gone = lighter.tracker.snapshot(WALLET).await;
+        assert_eq!(gone.unwrap_err(), Error::NotSubscribed);
+    }
+
+    #[tokio::test]
+    async fn ignores_a_discovery_that_finishes_later() {
+        let (mut lighter, release) = Lighter::discovering().await;
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+        release.send(()).unwrap();
+        pass(Duration::from_secs(5)).await;
+
+        let tracked = lighter.tracker.list().await.unwrap();
+        let connected = lighter.sockets.try_recv().is_ok();
+        assert_eq!((tracked, connected), (vec![], false));
+    }
+
+    #[tokio::test]
+    async fn discards_a_discovery_in_flight_before_a_resubscribe() {
+        let (lighter, release) = Lighter::discovering().await;
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+        lighter.accounts(WALLET, &[SUB]);
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        drop(release);
+
+        let wallet = lighter
+            .until("fresh discovery", |w| {
+                w.accounts.iter().any(|a| a.account.account_index == SUB)
+            })
+            .await;
+        assert_eq!(wallet.accounts.len(), 1, "{wallet:#?}");
+    }
+
+    #[tokio::test]
+    async fn stops_the_stream_of_that_wallet_only() {
+        let (lighter, mut socket) = two_wallets().await;
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+
+        assert_eq!(socket.request().await, ("unsubscribe".to_owned(), MAIN));
+    }
+
+    #[tokio::test]
+    async fn allows_streaming_the_wallet_again_on_the_same_connection() {
+        let (lighter, mut socket) = two_wallets().await;
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+        socket.request().await;
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+
+        assert_eq!(socket.request().await, ("subscribe".to_owned(), MAIN));
+    }
+
+    #[tokio::test]
+    async fn closes_the_receivers_of_viewers() {
+        let (lighter, _socket) = Lighter::idle().await;
+        let (_, mut updates) = lighter.tracker.watch(WALLET).await.unwrap();
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+
+        let closed = updates.recv().await.unwrap_err();
+        assert_eq!(closed, broadcast::error::RecvError::Closed);
+    }
+
+    #[tokio::test]
+    async fn closes_the_connection_after_the_last_wallet() {
+        let (lighter, mut socket) = Lighter::idle().await;
+
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+
+        socket.closed().await;
+    }
+}
+
+mod merging {
+    use super::*;
+
+    /// MAIN and SUB start from the same snapshot, then each gets its own delta.
+    async fn two_accounts_after_deltas() -> [TrackedAccount; 2] {
+        let (lighter, mut socket) = Lighter::connected(&[MAIN, SUB]).await;
+        let internal = json!({"trade_id": 50, "market_kind": "spot", "market_id": 2048, "ask_account_id": MAIN, "bid_account_id": SUB});
+        for _ in 0..2 {
+            let account = socket.subscribed().await;
+            socket.acknowledge(
+                account,
+                json!({
+                    "assets": {"1": {"asset_id": 1, "balance": "2"}, "3": {"asset_id": 3, "balance": "30"}},
+                    "positions": {"0": {"market_id": 0, "position": "1"}, "1": {"market_id": 1, "position": "5"}},
+                    "trades": {"2048": [internal]},
+                }),
+            );
+        }
+        socket.send(json!({
+            "type": "update/account_all", "account": MAIN, "assets": null,
+            "positions": {"1": {"market_id": 1, "position": "0.123456789012345678", "sign": -1}},
+            "trades": {
+                "0": [fill(51, MAIN), fill(52, 12345)],
+                "65536": [{"trade_id": 53, "market_kind": "bo", "bid_account_id": MAIN}],
+            },
+            "funding_histories": {"1": [{"funding_id": 9, "market_id": 1, "change": "-0.000012"}]},
+        }));
+        socket.send(json!({"type": "update/account_all", "account": SUB, "assets": {"3": {"asset_id": 3, "balance": "31"}}}));
+
+        let wallet = lighter
+            .until("both deltas", |w| {
+                w.accounts
+                    .iter()
+                    .all(|a| a.stats_live && !a.account.assets.is_empty())
+                    && w.accounts[0].trades.entries.contains_key(&51)
+                    && w.accounts[1].account.assets[1].balance.to_string() == "31"
+            })
+            .await;
+        wallet.accounts.try_into().unwrap()
+    }
+
+    fn balances(account: &TrackedAccount) -> Vec<String> {
+        let assets = account.account.assets.iter();
+        assets.map(|a| a.balance.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn position_delta_changes_one_market_of_one_account() {
+        let [main, sub] = two_accounts_after_deltas().await;
+
+        assert_eq!(
+            [sizes(&main), sizes(&sub)],
+            [["1", "0.123456789012345678"], ["1", "5"]]
         );
     }
-    socket.send(json!({
-        "type": "update/account_all", "account": MAIN, "assets": null,
-        "positions": {"1": {"market_id": 1, "position": "0.123456789012345678", "sign": -1}},
-        "trades": {
-            "0": [fill(51, MAIN), fill(52, 12345)],
-            "65536": [{"trade_id": 53, "market_kind": "bo", "bid_account_id": MAIN}],
-        },
-        "funding_histories": {"1": [{"funding_id": 9, "market_id": 1, "change": "-0.000012"}]},
-    }));
-    socket.send(json!({"type": "update/account_all", "account": SUB, "assets": {"3": {"asset_id": 3, "balance": "31"}}}));
 
-    let wallet = lighter
-        .until("both deltas", |w| {
-            w.accounts
-                .iter()
-                .all(|a| a.stats_live && !a.account.assets.is_empty())
-                && w.accounts[0].trades.entries.contains_key(&51)
-                && w.accounts[1].account.assets[1].balance.to_string() == "31"
-        })
-        .await;
-    let [main, sub] = &wallet.accounts[..] else {
-        panic!("{wallet:#?}")
-    };
-    let sizes = |a: &TrackedAccount| {
-        let positions = a.account.positions.iter();
-        positions
-            .map(|p| p.position.to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(sizes(main), ["1", "0.123456789012345678"]);
-    assert_eq!(sizes(sub), ["1", "5"]);
-    assert_eq!(main.account.assets.len(), 2, "null assets are unchanged");
-    assert_eq!(sub.account.assets.len(), 2, "one changed asset of two");
-    assert_eq!(fill_ids(main), [50, 51], "no binary options or strangers");
-    assert_eq!(fill_ids(sub), [50], "both sides of an internal trade");
-    assert_eq!(main.trades.entries[&50].market_kind, MarketKind::Spot);
-    let paid = &main.funding.entries[&9].change;
-    assert_eq!(paid.to_string(), "-0.000012");
-    let stats = main.stats.as_ref().unwrap();
-    assert_eq!(stats.collateral.to_string(), "10.5");
+    #[tokio::test]
+    async fn null_assets_leave_balances_unchanged() {
+        let [main, _] = two_accounts_after_deltas().await;
+
+        assert_eq!(balances(&main), ["2", "30"]);
+    }
+
+    #[tokio::test]
+    async fn asset_delta_changes_one_balance() {
+        let [_, sub] = two_accounts_after_deltas().await;
+
+        assert_eq!(balances(&sub), ["2", "31"]);
+    }
+
+    #[tokio::test]
+    async fn binary_options_and_fills_of_strangers_are_dropped() {
+        let [main, _] = two_accounts_after_deltas().await;
+
+        assert_eq!(fill_ids(&main), [50, 51]);
+    }
+
+    #[tokio::test]
+    async fn internal_fill_is_kept_for_both_accounts() {
+        let [main, sub] = two_accounts_after_deltas().await;
+
+        let main_has_it = main.trades.entries.contains_key(&50);
+        assert_eq!((main_has_it, fill_ids(&sub)), (true, vec![50]));
+    }
+
+    #[tokio::test]
+    async fn spot_fill_keeps_its_market_kind() {
+        let [main, _] = two_accounts_after_deltas().await;
+
+        assert_eq!(main.trades.entries[&50].market_kind, MarketKind::Spot);
+    }
+
+    #[tokio::test]
+    async fn funding_payment_keeps_its_exact_amount() {
+        let [main, _] = two_accounts_after_deltas().await;
+
+        let paid = main.funding.entries[&9].change;
+        assert_eq!(paid.to_string(), "-0.000012");
+    }
+
+    #[tokio::test]
+    async fn stats_snapshot_is_stored() {
+        let [main, _] = two_accounts_after_deltas().await;
+
+        assert_eq!(main.stats.unwrap().collateral.to_string(), "10.5");
+    }
 }
 
-#[tokio::test]
-async fn fills_streamed_during_the_first_backfill_are_kept_once() {
-    let mut lighter = Lighter::start().await;
-    let key = format!("trades/{MAIN}");
-    lighter.accounts(WALLET, &[MAIN]);
-    lighter.answer(&key, trades([101, 100, 99], ""));
-    let release = lighter.hold(&key);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    socket.subscribed().await;
-    socket.acknowledge(MAIN, json!({"trades": {"0": [fill(100, MAIN)]}}));
-    lighter.until_requested(&key, 1).await;
+mod backfill {
+    use super::*;
 
-    socket.fills(MAIN, &[fill(101, MAIN), fill(102, MAIN)]);
-    let wallet = lighter
-        .until("streamed fills", |w| {
-            w.accounts[0].trades.entries.len() == 3
-        })
-        .await;
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Syncing);
+    /// Fills 100 to 102 have streamed while REST still holds back 99 to 101.
+    async fn streaming_ahead_of_rest() -> (Lighter, Socket, oneshot::Sender<()>) {
+        let mut lighter = Lighter::start().await;
+        let key = format!("trades/{MAIN}");
+        lighter.accounts(WALLET, &[MAIN]);
+        lighter.answer(&key, trades([101, 100, 99], ""));
+        let release = lighter.hold(&key);
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        let socket = lighter
+            .stream_main(json!({"trades": {"0": [fill(100, MAIN)]}}))
+            .await;
+        lighter.until_requested(&key, 1).await;
+        socket.fills(MAIN, &[fill(101, MAIN), fill(102, MAIN)]);
+        lighter
+            .until("streamed fills", |w| {
+                w.accounts[0].trades.entries.len() == 3
+            })
+            .await;
+        (lighter, socket, release)
+    }
 
-    release.send(()).unwrap();
-    let wallet = lighter
-        .until("the backfill", |w| settled(&w.accounts[0]))
-        .await;
-    assert_eq!(fill_ids(&wallet.accounts[0]), [99, 100, 101, 102]);
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Continuous);
+    #[tokio::test]
+    async fn coverage_is_syncing_until_rest_answers() {
+        let (lighter, _socket, _held) = streaming_ahead_of_rest().await;
+
+        let wallet = lighter.wallet().await;
+
+        assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Syncing);
+    }
+
+    #[tokio::test]
+    async fn fills_streamed_meanwhile_are_kept_once() {
+        let (lighter, _socket, release) = streaming_ahead_of_rest().await;
+
+        release.send(()).unwrap();
+
+        let wallet = lighter
+            .until("the backfill", |w| settled(&w.accounts[0]))
+            .await;
+        assert_eq!(
+            history(&wallet.accounts[0]),
+            (vec![99, 100, 101, 102], Coverage::Continuous)
+        );
+    }
+
+    #[tokio::test]
+    async fn rest_copy_of_a_streamed_fill_wins() {
+        let mut full = fill(10, MAIN);
+        full["bid_account_pnl"] = json!("12.5");
+        let streamed = json!({"trades": {"0": [fill(10, MAIN)]}});
+
+        let (lighter, _socket) =
+            Lighter::tracking(streamed, json!({"code": 200, "trades": [full]})).await;
+
+        let wallet = lighter.wallet().await;
+        let pnl = wallet.accounts[0].trades.entries[&10].bid_account_pnl;
+        assert_eq!(pnl.unwrap().to_string(), "12.5");
+    }
+
+    #[tokio::test]
+    async fn quiet_markets_old_fill_leaves_no_hole() {
+        let (lighter, _socket) = Lighter::tracking(quiet_market(), trades(51..=150, "older")).await;
+
+        let wallet = lighter.wallet().await;
+
+        assert_eq!(
+            history(&wallet.accounts[0]),
+            ((51..=150).collect(), Coverage::Continuous)
+        );
+    }
+
+    #[tokio::test]
+    async fn quiet_market_cannot_mask_rest_lag_on_an_active_one() {
+        let (lighter, _socket) = Lighter::tracking(quiet_market(), trades([120], "")).await;
+
+        let wallet = lighter.wallet().await;
+
+        assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Gap);
+    }
 }
 
-#[tokio::test]
-async fn every_watcher_gets_each_fill_once_until_unsubscribed() {
-    let (lighter, mut socket) = Lighter::tracking(json!({}), trades([], "")).await;
-    let (_, mut first) = lighter.tracker.watch(WALLET).await.unwrap();
-    let (_, mut second) = lighter.tracker.watch(WALLET).await.unwrap();
-    drop(lighter.tracker.watch(WALLET).await.unwrap());
+mod reconnect {
+    use super::*;
 
-    socket.fills(MAIN, &[fill(1, MAIN)]);
-    socket.fills(MAIN, &[fill(1, MAIN), fill(2, MAIN)]);
-    lighter
-        .until("two fills", |w| w.accounts[0].trades.entries.len() == 2)
-        .await;
-    assert_eq!(new_fills(&mut first), [1, 2]);
-    assert_eq!(new_fills(&mut second), [1, 2]);
-
-    lighter.tracker.unsubscribe(WALLET).await.unwrap();
-    let closed = first.recv().await.unwrap_err();
-    assert_eq!(closed, broadcast::error::RecvError::Closed);
-    socket.closed().await;
-}
-
-#[tokio::test]
-async fn disconnect_backfills_pages_until_the_last_known_fill() {
-    let key = format!("trades/{MAIN}");
-    let (mut lighter, socket) =
-        Lighter::tracking(json!({"trades": {"0": [fill(10, MAIN)]}}), trades([10], "")).await;
-    lighter.answer(&key, trades(30..=40, "older"));
-    lighter.answer(&format!("{key}/older"), trades(5..30, "oldest"));
-
-    drop(socket);
-    let wallet = lighter.until("the loss", |w| !w.accounts[0].live).await;
-    assert!(wallet.error.is_some());
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Syncing);
-
-    let mut socket = lighter.socket().await;
-    assert_eq!(socket.subscribed().await, MAIN);
-    socket.acknowledge(MAIN, json!({"trades": {"0": [fill(40, MAIN)]}}));
-    let wallet = lighter
-        .until("the backfill", |w| {
-            w.accounts[0].trades.coverage == Coverage::Continuous
-        })
-        .await;
-    assert_eq!(
-        fill_ids(&wallet.accounts[0]),
-        (5..=40).collect::<Vec<_>>(),
-        "every fill missed offline"
-    );
-    assert_eq!(lighter.requested(&format!("{key}/oldest")), 0);
-    assert_eq!(wallet.error, None);
-}
-
-#[tokio::test]
-async fn unproven_backfill_stays_a_gap_until_reconciliation_closes_it() {
-    let key = format!("trades/{MAIN}");
-    let (mut lighter, socket) =
-        Lighter::tracking(json!({"trades": {"0": [fill(10, MAIN)]}}), trades([10], "")).await;
-    lighter.answer(&key, trades([], ""));
-    drop(socket);
-    let mut socket = lighter.socket().await;
-    socket.subscribed().await;
-    socket.acknowledge(MAIN, json!({"trades": {"0": [fill(40, MAIN)]}}));
-    let wallet = lighter
-        .until("the backfill", |w| settled(&w.accounts[0]))
-        .await;
-    assert!(wallet.accounts[0].live);
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Gap);
-
-    lighter.answer(&key, trades(10..=40, ""));
-    pass(Duration::from_secs(300)).await;
-    let wallet = lighter
-        .until("reconciliation", |w| {
-            w.accounts[0].trades.coverage == Coverage::Continuous
-        })
-        .await;
-    assert_eq!(wallet.accounts[0].trades.entries.len(), 31);
-}
-
-#[tokio::test]
-async fn draining_connection_streams_until_its_replacement_is_up() {
-    let (mut lighter, mut socket) = Lighter::tracking(json!({}), trades([], "")).await;
-
-    socket.send(json!({"type": "shutdown", "close_in_ms": 7000}));
-    socket.fills(MAIN, &[fill(20, MAIN)]);
-    let wallet = lighter
-        .until("the fill", |w| !w.accounts[0].trades.entries.is_empty())
-        .await;
-    assert!(wallet.accounts[0].live);
-
-    let mut replacement = lighter.socket().await;
-    assert_eq!(replacement.subscribed().await, MAIN);
-    socket.closed().await;
-    replacement.acknowledge(MAIN, json!({}));
-    let wallet = lighter.until("the switch", |w| w.accounts[0].live).await;
-    assert_eq!(fill_ids(&wallet.accounts[0]), [20]);
-}
-
-#[tokio::test]
-async fn silent_connection_is_replaced_with_growing_delays() {
-    let mut lighter = Lighter::start().await;
-    lighter.accounts(WALLET, &[MAIN]);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut silent = lighter.socket().await;
-    silent.subscribed().await;
-    silent.closed().await;
-    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-    let error = wallet.error.unwrap();
-    assert!(error.contains("not acknowledged"), "{error}");
-
-    let mut socket = lighter.socket().await;
-    for delay in [2, 4, 8].map(Duration::from_secs) {
-        let lost = Instant::now();
+    /// The connection is gone. Fill 10 was the last one seen, and REST has 5 to 40 in two pages.
+    async fn disconnected() -> Lighter {
+        let key = format!("trades/{MAIN}");
+        let (lighter, socket) =
+            Lighter::tracking(json!({"trades": {"0": [fill(10, MAIN)]}}), trades([10], "")).await;
+        lighter.answer(&key, trades(30..=40, "older"));
+        lighter.answer(&format!("{key}/older"), trades(5..30, "oldest"));
         drop(socket);
-        socket = lighter.socket().await;
-        assert!(lost.elapsed() >= delay, "{:?}", lost.elapsed());
+        lighter.until("the loss", |w| !w.accounts[0].live).await;
+        lighter
     }
-}
 
-#[tokio::test]
-async fn unacknowledged_account_is_asked_again_without_disturbing_the_rest() {
-    let mut lighter = Lighter::start().await;
-    lighter.accounts(WALLET, &[MAIN, SUB]);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    let served = socket.subscribed().await;
-    let ignored = socket.subscribed().await;
-    socket.acknowledge(served, json!({}));
-    // Only user_stats was confirmed. Mainnet rejects a repeated subscribe on that channel.
-    socket.send(json!({"type":"subscribed/user_stats","channel":format!("user_stats:{ignored}"),"timestamp":1,"stats":{}}));
-    socket.send(json!({"error": {"code": 30005, "message": "Invalid Channel"}}));
-    lighter
-        .until("the rejection", |w| {
-            w.error.as_ref().is_some_and(|e| e.contains("30005"))
-        })
-        .await;
-
-    assert_eq!(socket.request().await, ("unsubscribe".to_owned(), ignored));
-    assert_eq!(socket.subscribed().await, ignored);
-    socket.acknowledge(ignored, json!({}));
-    let wallet = lighter
-        .until("both accounts", |w| {
-            w.accounts.iter().all(|a| a.live && a.stats_live)
-        })
-        .await;
-    assert_eq!(wallet.error, None);
-}
-
-#[tokio::test]
-async fn reconciliation_discovers_new_subaccounts() {
-    let held = json!({"positions": {"0": {"position": "5"}}});
-    let (lighter, mut socket) = Lighter::tracking(held, trades([], "")).await;
-    socket.send(
-        json!({"type":"update/user_stats","channel":format!("user_stats:{MAIN}"),
-        "timestamp":2, "stats":{"collateral":"120","portfolio_value":"110","available_balance":"80",
-        "cross_stats":{"collateral":"100","portfolio_value":"90"}}}),
-    );
-    lighter.accounts(WALLET, &[MAIN, SUB]);
-
-    pass(Duration::from_secs(300)).await;
-    assert_eq!(socket.subscribed().await, SUB);
-    socket.acknowledge(SUB, json!({}));
-    let wallet = lighter
-        .until("the subaccount", |w| {
-            w.accounts.len() == 2 && w.accounts[1].live
-        })
-        .await;
-    let main = &wallet.accounts[0];
-    assert!(main.live);
-    assert_eq!(main.account.collateral, 100.into());
-    assert_eq!(main.account.cross_asset_value, 90.into());
-    assert_eq!(main.account.total_asset_value, 110.into());
-    assert_eq!(main.account.available_balance, 80.into());
-    let positions = main.account.positions.len();
-    assert_eq!(positions, 1, "REST does not overwrite the stream");
-}
-
-#[tokio::test]
-async fn work_finishing_after_unsubscribe_is_ignored() {
-    let mut lighter = Lighter::start().await;
-    let key = format!("account/{WALLET}");
-    lighter.accounts(WALLET, &[MAIN]);
-    let release = lighter.hold(&key);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    lighter.until_requested(&key, 1).await;
-
-    lighter.tracker.unsubscribe(WALLET).await.unwrap();
-    release.send(()).unwrap();
-    pass(Duration::from_secs(5)).await;
-    assert!(lighter.tracker.list().await.unwrap().is_empty());
-    assert!(
-        lighter.sockets.try_recv().is_err(),
-        "nothing left to stream"
-    );
-
-    lighter.accounts(OTHER, &[SUB]);
-    lighter.tracker.subscribe(OTHER).await.unwrap();
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    let (first, second) = (socket.subscribed().await, socket.subscribed().await);
-    for account in [first, second] {
-        socket.acknowledge(account, json!({}));
+    /// `disconnected`, then streaming again with its history caught up.
+    async fn recovered() -> (Lighter, Socket) {
+        let mut lighter = disconnected().await;
+        let socket = lighter
+            .stream_main(json!({"trades": {"0": [fill(40, MAIN)]}}))
+            .await;
+        lighter
+            .until("the backfill", |w| {
+                w.accounts[0].trades.coverage == Coverage::Continuous
+            })
+            .await;
+        (lighter, socket)
     }
-    lighter.until("the wallet", |w| w.accounts[0].live).await;
 
-    lighter.tracker.unsubscribe(WALLET).await.unwrap();
-    assert_eq!(socket.request().await, ("unsubscribe".to_owned(), MAIN));
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    assert_eq!(socket.subscribed().await, MAIN);
-}
+    #[tokio::test]
+    async fn loss_is_reported() {
+        let lighter = disconnected().await;
 
-/// Such a snapshot belongs to an earlier subscription that has since been cancelled.
-#[tokio::test]
-async fn snapshot_arriving_before_its_request_confirms_nothing() {
-    let mut lighter = Lighter::start().await;
-    lighter.accounts(WALLET, &[MAIN, SUB]);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    // Pacing holds the second subscribe back for as long as the clock stands still.
-    let first = drive_by(Duration::ZERO, "one subscribe", socket.requests.recv()).await;
-    let first = if first.unwrap()["channel"] == format!("account_all/{MAIN}") {
-        MAIN
-    } else {
-        SUB
-    };
-    socket.acknowledge(MAIN + SUB - first, json!({}));
-    socket.acknowledge(first, json!({}));
-    let live = drive_by(Duration::ZERO, "a live account", async {
-        loop {
-            let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-            let live = wallet.accounts.iter().filter(|a| a.live);
-            let live: Vec<_> = live.map(|a| a.account.account_index).collect();
-            if !live.is_empty() {
-                return live;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert_eq!(live, [first]);
-}
+        let wallet = lighter.wallet().await;
 
-#[tokio::test]
-async fn failures_are_reported_and_retried() {
-    let mut lighter = Lighter::start().await;
-    let key = format!("account/{WALLET}");
-    let limited = json!({"code": 23000, "message": "Too Many Requests!"});
-    lighter.answer_with(&key, 429, limited);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let wallet = lighter.until("the failure", |w| w.error.is_some()).await;
-    assert!(!wallet.resolved);
-
-    lighter.accounts(WALLET, &[MAIN]);
-    let wallet = lighter.until("a retry", |w| w.resolved).await;
-    assert_eq!((wallet.error, wallet.accounts.len()), (None, 1));
-    lighter.socket().await;
-}
-
-/// Late arrivals only add time, so the bounds hold on a slow machine too.
-#[tokio::test]
-async fn requests_and_subscriptions_are_paced() {
-    let mut lighter = Lighter::start().await;
-    let accounts: Vec<i64> = (1..=6).collect();
-    lighter.accounts(WALLET, &accounts);
-    let started = Instant::now();
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    for n in 0..6 {
-        let account = socket.subscribed().await;
-        assert!(started.elapsed() + STEP >= n * Duration::from_millis(700));
-        socket.acknowledge(account, json!({}));
+        assert_matches!(wallet.error, Some(_));
     }
-    lighter
-        .until("every backfill", |w| w.accounts.iter().all(settled))
-        .await;
 
-    let rest = lighter.rest.lock().unwrap();
-    assert_eq!(rest.requests.len(), 1 + 2 * 6);
-    for (n, (at, key)) in (0..).zip(&rest.requests) {
-        let earliest = n * Duration::from_secs(2);
-        assert!(*at - started + STEP >= earliest, "{n} {key}");
+    #[tokio::test]
+    async fn loss_revokes_the_coverage() {
+        let lighter = disconnected().await;
+
+        let wallet = lighter.wallet().await;
+
+        assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Syncing);
     }
-}
 
-#[tokio::test]
-async fn accounts_beyond_the_upstream_limit_are_reported() {
-    let lighter = Lighter::start().await;
-    let accounts: Vec<i64> = (1..=201).collect();
-    lighter.accounts(WALLET, &accounts);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let wallet = lighter.until("the accounts", |w| w.resolved).await;
-    assert_eq!(wallet.accounts.len(), 200);
-    assert_eq!(wallet.omitted, [201]);
-}
+    #[tokio::test]
+    async fn subscribes_the_account_again() {
+        let mut lighter = disconnected().await;
 
-#[tokio::test]
-async fn shutdown_stops_every_handle_and_closes_the_connection() {
-    let (lighter, mut socket) = Lighter::tracking(json!({}), trades([], "")).await;
-    let clone = lighter.tracker.clone();
-    clone.shutdown().await;
-    assert_eq!(lighter.tracker.list().await, Err(Error::Stopped));
-    clone.shutdown().await;
-    socket.closed().await;
-}
+        let mut socket = lighter.socket().await;
 
-#[tokio::test]
-async fn dropping_the_last_handle_closes_the_connection() {
-    let (lighter, mut socket) = Lighter::tracking(json!({}), trades([], "")).await;
-    let Lighter {
-        tracker,
-        _manual_clock,
-        ..
-    } = lighter;
-    drop(tracker);
-    socket.closed().await;
-}
-
-#[tokio::test]
-async fn a_quiet_market_cannot_mask_rest_lag_on_an_active_one() {
-    let snapshot = json!({"trades": {"0": [fill(10, MAIN)], "1": [fill(150, MAIN)]}});
-    let (lighter, _socket) = Lighter::tracking(snapshot, trades([120], "")).await;
-    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Gap);
-}
-
-#[tokio::test]
-async fn resubscribe_discards_in_flight_discovery() {
-    let lighter = Lighter::start().await;
-    let key = format!("account/{WALLET}");
-    lighter.accounts(WALLET, &[MAIN]);
-    let release = lighter.hold(&key);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    lighter.until_requested(&key, 1).await;
-    lighter.tracker.unsubscribe(WALLET).await.unwrap();
-    lighter.accounts(WALLET, &[SUB]);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    drop(release);
-    let wallet = lighter
-        .until("fresh discovery", |w| {
-            w.accounts.iter().any(|a| a.account.account_index == SUB)
-        })
-        .await;
-    assert_eq!(wallet.accounts.len(), 1);
-}
-
-#[tokio::test]
-async fn slow_watcher_can_resume_without_blocking_tracking() {
-    let (lighter, socket) = Lighter::tracking(json!({}), trades([], "")).await;
-    let (_, mut lagging) = lighter.tracker.watch(WALLET).await.unwrap();
-    for id in 1..=300 {
-        socket.fills(MAIN, &[fill(id, MAIN)]);
+        assert_eq!(socket.request().await, ("subscribe".to_owned(), MAIN));
     }
-    lighter
-        .until("300 fills", |w| w.accounts[0].trades.entries.len() == 300)
-        .await;
-    assert!(matches!(
-        lagging.try_recv(),
-        Err(broadcast::error::TryRecvError::Lagged(_))
-    ));
-    let (wallet, mut fresh) = lighter.tracker.watch(WALLET).await.unwrap();
-    assert_eq!(wallet.accounts[0].trades.entries.len(), 300);
-    socket.fills(MAIN, &[fill(301, MAIN)]);
-    lighter
-        .until("next fill", |w| w.accounts[0].trades.entries.len() == 301)
-        .await;
-    assert_eq!(new_fills(&mut fresh), [301]);
-}
 
-#[tokio::test]
-async fn healthy_wallet_ignores_unrelated_stream_errors() {
-    let (lighter, socket) = Lighter::tracking(json!({}), trades([], "")).await;
-    socket.send(json!({"error": {"code": 30003, "message": "Already Subscribed"}}));
-    socket.fills(MAIN, &[fill(1, MAIN)]);
-    let wallet = lighter
-        .until("frame after error", |w| {
-            w.accounts[0].trades.entries.contains_key(&1)
-        })
-        .await;
-    assert!(wallet.accounts[0].live && wallet.accounts[0].stats_live);
-    assert_eq!(wallet.error, None);
-}
+    #[tokio::test]
+    async fn restores_every_fill_missed_offline() {
+        let (lighter, _socket) = recovered().await;
 
-#[tokio::test]
-async fn a_healthy_connection_resets_backoff_on_unsubscribe() {
-    let (mut lighter, mut socket) = Lighter::tracking(json!({}), trades([], "")).await;
-    for _ in 0..5 {
+        let wallet = lighter.wallet().await;
+
+        assert_eq!(
+            history(&wallet.accounts[0]),
+            ((5..=40).collect(), Coverage::Continuous)
+        );
+    }
+
+    #[tokio::test]
+    async fn stops_paging_at_the_last_known_fill() {
+        let (lighter, _socket) = recovered().await;
+
+        let pages = ["older", "oldest"].map(|c| lighter.requested(&format!("trades/{MAIN}/{c}")));
+
+        assert_eq!(pages, [1, 0]);
+    }
+
+    #[tokio::test]
+    async fn clears_the_error() {
+        let (lighter, _socket) = recovered().await;
+
+        assert_eq!(lighter.wallet().await.error, None);
+    }
+
+    #[tokio::test]
+    async fn empty_rest_history_leaves_a_gap() {
+        let (lighter, _socket) = Lighter::with_gap().await;
+
+        let wallet = lighter.wallet().await;
+
+        let main = &wallet.accounts[0];
+        assert_eq!((main.live, main.trades.coverage), (true, Coverage::Gap));
+    }
+
+    #[tokio::test]
+    async fn quiet_markets_old_fill_leaves_no_hole() {
+        let (mut lighter, socket) =
+            Lighter::tracking(quiet_market(), trades(51..=150, "older")).await;
+
         drop(socket);
-        socket = lighter.socket().await;
+        let _socket = lighter.stream_main(quiet_market()).await;
+
+        let wallet = lighter
+            .until("the resync", |w| {
+                w.accounts[0].live && settled(&w.accounts[0])
+            })
+            .await;
+        assert_eq!(
+            history(&wallet.accounts[0]),
+            ((51..=150).collect(), Coverage::Continuous)
+        );
     }
-    assert_eq!(socket.subscribed().await, MAIN);
-    socket.acknowledge(MAIN, json!({}));
-    pass(Duration::from_secs(70)).await;
-    lighter.tracker.unsubscribe(WALLET).await.unwrap();
-    socket.closed().await;
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let asked = Instant::now();
-    lighter.socket().await;
-    assert!(
-        asked.elapsed() < Duration::from_secs(5),
-        "waited {:?}",
-        asked.elapsed()
-    );
-}
 
-#[tokio::test]
-async fn discovery_retries_take_priority_over_history() {
-    let mut lighter = Lighter::start().await;
-    let accounts: Vec<i64> = (100..118).collect();
-    lighter.accounts(WALLET, &accounts);
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    let mut socket = lighter.socket().await;
-    for _ in 0..18 {
-        let id = socket.subscribed().await;
-        socket.acknowledge(id, json!({}));
+    #[tokio::test]
+    async fn position_closed_while_offline_disappears() {
+        let open = json!({"positions": {"1": {"market_id": 1, "position": "2", "sign": 1}}});
+        let (mut lighter, socket) = Lighter::tracking(open, trades([], "")).await;
+
+        drop(socket);
+        lighter.until("the loss", |w| !w.accounts[0].live).await;
+        let mut socket = lighter.socket().await;
+        socket.subscribed().await;
+        socket.send(json!({"type": "subscribed/account_all", "account": MAIN}));
+
+        let wallet = lighter.until("the snapshot", |w| w.accounts[0].live).await;
+        assert_eq!(sizes(&wallet.accounts[0]), [""; 0]);
     }
-    let limited = json!({"code": 23000, "message": "Too Many Requests!"});
-    lighter.answer_with(&format!("account/{OTHER}"), 429, limited);
-    lighter.tracker.subscribe(OTHER).await.unwrap();
-    lighter
-        .until_requested(&format!("account/{OTHER}"), 1)
-        .await;
-    lighter.accounts(OTHER, &[SUB]);
-    let failed = Instant::now();
-    while !lighter.tracker.snapshot(OTHER).await.unwrap().resolved {
-        assert!(failed.elapsed() < Duration::from_secs(70));
-        tick(Duration::from_millis(250)).await;
-    }
-    assert!(
-        failed.elapsed() < Duration::from_secs(30),
-        "waited {:?}",
-        failed.elapsed()
-    );
-}
 
-#[tokio::test]
-async fn a_quiet_markets_old_fill_leaves_no_hole() {
-    let quiet = json!({"trades": {"0": [fill(10, MAIN)], "1": [fill(150, MAIN)]}});
-    let (mut lighter, socket) = Lighter::tracking(quiet.clone(), trades(51..=150, "older")).await;
-    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Continuous);
-    assert_eq!(
-        fill_ids(&wallet.accounts[0]),
-        (51..=150).collect::<Vec<_>>()
-    );
+    #[tokio::test]
+    async fn waits_longer_after_every_loss() {
+        // The silent connection already counts as the first loss.
+        let mut lighter = Lighter::after_a_silent_connection().await;
+        let mut socket = lighter.socket().await;
 
-    drop(socket);
-    let mut socket = lighter.socket().await;
-    assert_eq!(socket.subscribed().await, MAIN);
-    socket.acknowledge(MAIN, quiet);
-    let wallet = lighter
-        .until("the resync", |w| {
-            w.accounts[0].live && settled(&w.accounts[0])
-        })
-        .await;
-    assert_eq!(
-        fill_ids(&wallet.accounts[0]),
-        (51..=150).collect::<Vec<_>>()
-    );
-}
-
-#[tokio::test]
-async fn a_failing_discovery_does_not_starve_other_wallets() {
-    // REST trails the stream at first, which leaves a gap for reconciliation to close.
-    let (lighter, _socket) =
-        Lighter::tracking(json!({"trades": {"0": [fill(40, MAIN)]}}), trades([10], "")).await;
-    lighter.answer(&format!("trades/{MAIN}"), trades(10..=40, ""));
-    let failure = json!({"code": 29500, "message": "internal"});
-    lighter.answer_with(&format!("account/{OTHER}"), 500, failure);
-    lighter.tracker.subscribe(OTHER).await.unwrap();
-
-    pass(Duration::from_secs(900)).await;
-
-    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-    assert_eq!(wallet.accounts[0].trades.coverage, Coverage::Continuous);
-    assert!(lighter.requested(&format!("account/{OTHER}")) > 1);
-}
-
-#[tokio::test]
-async fn rest_copy_of_a_streamed_fill_wins() {
-    let mut full = fill(10, MAIN);
-    full["bid_account_pnl"] = json!("12.5");
-    let (lighter, _socket) = Lighter::tracking(
-        json!({"trades": {"0": [fill(10, MAIN)]}}),
-        json!({"code": 200, "trades": [full]}),
-    )
-    .await;
-    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-    let pnl = wallet.accounts[0].trades.entries[&10].bid_account_pnl;
-    assert_eq!(pnl.unwrap().to_string(), "12.5");
-}
-
-#[tokio::test]
-async fn tracked_state_feeds_the_core_views() {
-    use lighter_wallet_tracker::core::{Portfolio, merge_trades};
-    let held = json!({
-        "positions": {"0": {"position": "0"}, "1": {"market_id": 1, "position": "2", "sign": 1, "position_value": "10"}},
-        "trades": {"0": [fill(10, MAIN)]},
-    });
-    let (lighter, _socket) = Lighter::tracking(held, trades([10, 9], "")).await;
-    let wallet = lighter.tracker.snapshot(WALLET).await.unwrap();
-    assert_eq!(
-        wallet.accounts[0].account.positions.len(),
-        2,
-        "raw, with closed ones"
-    );
-
-    let accounts = wallet.accounts.iter();
-    let portfolio = Portfolio::new(accounts.map(|a| a.account.clone()).collect());
-    assert_eq!(portfolio.positions().count(), 1);
-    let fills = wallet
-        .accounts
-        .iter()
-        .map(|a| (a.account.account_index, a.trades.entries.values()));
-    assert_eq!(merge_trades(fills, 10).len(), 2);
-}
-
-#[tokio::test]
-async fn viewers_are_told_when_coverage_changes() {
-    let open = json!({"positions": {"1": {"market_id": 1, "position": "2", "sign": 1}}});
-    let (mut lighter, socket) = Lighter::tracking(open, trades([], "")).await;
-    let (_, mut updates) = lighter.tracker.watch(WALLET).await.unwrap();
-    let mut resynced = |what: &str| {
-        let mut seen = false;
-        while let Ok(update) = updates.try_recv() {
-            seen |= matches!(&*update, Update::Resync);
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            let lost = Instant::now();
+            drop(socket);
+            socket = lighter.socket().await;
+            waits.push(lost.elapsed());
         }
-        assert!(seen, "no resync after {what}");
-    };
 
-    drop(socket);
-    lighter.until("the loss", |w| !w.accounts[0].live).await;
-    resynced("the disconnect");
-
-    let mut socket = lighter.socket().await;
-    assert_eq!(socket.subscribed().await, MAIN);
-    socket.send(json!({"type": "subscribed/account_all", "account": MAIN}));
-    let wallet = lighter.until("the snapshot", |w| w.accounts[0].live).await;
-    assert!(
-        wallet.accounts[0].account.positions.is_empty(),
-        "closed while offline"
-    );
-    resynced("the account snapshot");
-
-    socket.send(json!({"type": "subscribed/user_stats", "channel": format!("user_stats:{MAIN}"), "stats": {}}));
-    lighter
-        .until("the stats", |w| w.accounts[0].stats_live)
-        .await;
-    resynced("the stats snapshot");
-}
-
-#[tokio::test]
-async fn freed_slots_go_to_omitted_accounts_at_once() {
-    let lighter = Lighter::start().await;
-    lighter.accounts(OTHER, &(1000..1200).collect::<Vec<_>>());
-    lighter.accounts(WALLET, &[MAIN]);
-    lighter.tracker.subscribe(OTHER).await.unwrap();
-    drive("the full wallet", async {
-        while !lighter.tracker.snapshot(OTHER).await.unwrap().resolved {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    lighter.tracker.subscribe(WALLET).await.unwrap();
-    lighter.until("the omission", |w| w.omitted == [MAIN]).await;
-
-    lighter.tracker.unsubscribe(OTHER).await.unwrap();
-    let freed = Instant::now();
-    lighter
-        .until("the pickup", |w| !w.accounts.is_empty())
-        .await;
-    assert!(
-        freed.elapsed() < Duration::from_secs(60),
-        "{:?}",
-        freed.elapsed()
-    );
-}
-
-#[tokio::test]
-async fn retries_wait_behind_first_discoveries() {
-    let lighter = Lighter::start().await;
-    let wallets: Vec<String> = (0..6).map(|i| format!("0x{i:040x}")).collect();
-    for wallet in &wallets {
-        let failure = json!({"code": 29500, "message": "internal"});
-        lighter.answer_with(&format!("account/{wallet}"), 500, failure);
-        lighter.tracker.subscribe(wallet).await.unwrap();
-    }
-    pass(Duration::from_secs(300)).await;
-    for wallet in &wallets {
+        let least = [2, 4, 8].map(Duration::from_secs);
         assert!(
-            lighter.requested(&format!("account/{wallet}")) > 0,
-            "{wallet}"
+            waits.iter().zip(&least).all(|(wait, least)| wait >= least),
+            "waited {waits:?}, expected at least {least:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn healthy_connection_resets_the_backoff_on_unsubscribe() {
+        let (mut lighter, mut socket) = Lighter::idle().await;
+        for _ in 0..5 {
+            drop(socket);
+            socket = lighter.socket().await;
+        }
+        assert_eq!(socket.subscribed().await, MAIN);
+        socket.acknowledge(MAIN, json!({}));
+        pass(Duration::from_secs(70)).await;
+        lighter.tracker.unsubscribe(WALLET).await.unwrap();
+        socket.closed().await;
+
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        let asked = Instant::now();
+        lighter.socket().await;
+
+        let waited = asked.elapsed();
+        assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+    }
+}
+
+mod draining {
+    use super::*;
+
+    /// Lighter announced a shutdown, then still delivered fill 20, as the returned wallet shows.
+    async fn draining() -> (Lighter, Socket, Wallet) {
+        let (lighter, socket) = Lighter::idle().await;
+        socket.send(json!({"type": "shutdown", "close_in_ms": 7000}));
+        socket.fills(MAIN, &[fill(20, MAIN)]);
+        let wallet = lighter
+            .until("the fill", |w| !w.accounts[0].trades.entries.is_empty())
+            .await;
+        (lighter, socket, wallet)
+    }
+
+    #[tokio::test]
+    async fn old_connection_keeps_streaming() {
+        let (_lighter, _socket, wallet) = draining().await;
+
+        assert!(wallet.accounts[0].live, "{wallet:#?}");
+    }
+
+    #[tokio::test]
+    async fn replacement_subscribes_the_account() {
+        let (mut lighter, _socket, _) = draining().await;
+
+        let mut replacement = lighter.socket().await;
+
+        assert_eq!(replacement.request().await, ("subscribe".to_owned(), MAIN));
+    }
+
+    #[tokio::test]
+    async fn old_connection_closes_once_replaced() {
+        let (mut lighter, mut socket, _) = draining().await;
+
+        let _replacement = lighter.socket().await;
+
+        socket.closed().await;
+    }
+
+    #[tokio::test]
+    async fn fills_survive_the_switch() {
+        let (mut lighter, _socket, _) = draining().await;
+
+        let _replacement = lighter.stream_main(json!({})).await;
+
+        let wallet = lighter.until("the switch", |w| w.accounts[0].live).await;
+        assert_eq!(fill_ids(&wallet.accounts[0]), [20]);
+    }
+}
+
+mod acknowledgement {
+    use super::*;
+
+    /// One account streams. The returned one has only its stats confirmed, and Lighter sent an error.
+    async fn half_confirmed() -> (Lighter, Socket, i64) {
+        let (lighter, mut socket) = Lighter::connected(&[MAIN, SUB]).await;
+        let served = socket.subscribed().await;
+        let ignored = socket.subscribed().await;
+        socket.acknowledge(served, json!({}));
+        socket.send(json!({"type":"subscribed/user_stats","channel":format!("user_stats:{ignored}"),"timestamp":1,"stats":{}}));
+        socket.send(json!({"error": {"code": 30005, "message": "Invalid Channel"}}));
+        lighter.until("an error", |w| w.error.is_some()).await;
+        (lighter, socket, ignored)
+    }
+
+    #[tokio::test]
+    async fn rejection_is_reported() {
+        let (lighter, _socket, _) = half_confirmed().await;
+
+        let error = lighter.wallet().await.error.unwrap();
+
+        assert!(error.contains("30005"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_account_is_asked_again_without_disturbing_the_rest() {
+        let (_lighter, mut socket, ignored) = half_confirmed().await;
+
+        let requests = [socket.request().await, socket.request().await];
+
+        // Mainnet rejects a repeated subscribe on the confirmed stats channel.
+        let expected = ["unsubscribe", "subscribe"].map(|kind| (kind.to_owned(), ignored));
+        assert_eq!(requests, expected);
+    }
+
+    #[tokio::test]
+    async fn late_confirmation_clears_the_error() {
+        let (lighter, mut socket, ignored) = half_confirmed().await;
+        socket.request().await;
+        socket.request().await;
+
+        socket.acknowledge(ignored, json!({}));
+
+        let wallet = lighter
+            .until("both accounts", |w| {
+                w.accounts.iter().all(|a| a.live && a.stats_live)
+            })
+            .await;
+        assert_eq!(wallet.error, None);
+    }
+
+    /// Such a snapshot belongs to an earlier subscription that has since been cancelled.
+    #[tokio::test]
+    async fn snapshot_arriving_before_its_request_confirms_nothing() {
+        let (lighter, mut socket) = Lighter::connected(&[MAIN, SUB]).await;
+        // Pacing holds the second subscribe back for as long as the clock stands still.
+        let first = drive_by(Duration::ZERO, "one subscribe", socket.requests.recv()).await;
+        let first = if first.unwrap()["channel"] == format!("account_all/{MAIN}") {
+            MAIN
+        } else {
+            SUB
+        };
+
+        socket.acknowledge(MAIN + SUB - first, json!({}));
+        socket.acknowledge(first, json!({}));
+
+        let live = drive_by(Duration::ZERO, "a live account", async {
+            loop {
+                let wallet = lighter.wallet().await;
+                let live = wallet.accounts.iter().filter(|a| a.live);
+                let live: Vec<_> = live.map(|a| a.account.account_index).collect();
+                if !live.is_empty() {
+                    return live;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(live, [first]);
+    }
+
+    #[tokio::test]
+    async fn connection_that_confirms_nothing_is_replaced() {
+        let mut lighter = Lighter::after_a_silent_connection().await;
+
+        let mut replacement = lighter.socket().await;
+
+        assert_eq!(replacement.request().await, ("subscribe".to_owned(), MAIN));
+    }
+
+    #[tokio::test]
+    async fn connection_that_confirms_nothing_is_reported() {
+        let lighter = Lighter::after_a_silent_connection().await;
+
+        let error = lighter.wallet().await.error.unwrap();
+
+        assert!(error.contains("not acknowledged"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn healthy_wallet_ignores_unrelated_errors() {
+        let (lighter, socket) = Lighter::idle().await;
+
+        socket.send(json!({"error": {"code": 30003, "message": "Already Subscribed"}}));
+        socket.fills(MAIN, &[fill(1, MAIN)]);
+
+        let wallet = lighter
+            .until("frame after error", |w| {
+                w.accounts[0].trades.entries.contains_key(&1)
+            })
+            .await;
+        let main = &wallet.accounts[0];
+        assert_eq!(
+            (main.live, main.stats_live, wallet.error),
+            (true, true, None)
+        );
+    }
+}
+
+mod reconciliation {
+    use super::*;
+
+    /// A subaccount appeared after MAIN had streamed a position and newer stats.
+    async fn with_a_new_subaccount() -> Wallet {
+        let held = json!({"positions": {"0": {"position": "5"}}});
+        let (lighter, mut socket) = Lighter::tracking(held, trades([], "")).await;
+        socket.send(
+            json!({"type":"update/user_stats","channel":format!("user_stats:{MAIN}"),
+            "timestamp":2, "stats":{"collateral":"120","portfolio_value":"110","available_balance":"80",
+            "cross_stats":{"collateral":"100","portfolio_value":"90"}}}),
+        );
+        lighter.accounts(WALLET, &[MAIN, SUB]);
+        pass(Duration::from_secs(300)).await;
+        assert_eq!(socket.subscribed().await, SUB);
+        socket.acknowledge(SUB, json!({}));
+        lighter
+            .until("the subaccount", |w| {
+                w.accounts.len() == 2 && w.accounts[1].live
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn streams_a_new_subaccount_beside_the_known_account() {
+        let wallet = with_a_new_subaccount().await;
+
+        let accounts = wallet.accounts.iter();
+        let live: Vec<_> = accounts
+            .map(|a| (a.account.account_index, a.live))
+            .collect();
+        assert_eq!(live, [(MAIN, true), (SUB, true)]);
+    }
+
+    #[tokio::test]
+    async fn keeps_streamed_balances() {
+        let wallet = with_a_new_subaccount().await;
+
+        let main = &wallet.accounts[0].account;
+        assert_eq!(
+            [
+                main.collateral,
+                main.cross_asset_value,
+                main.total_asset_value,
+                main.available_balance,
+            ],
+            [100, 90, 110, 80].map(Into::into)
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_streamed_positions() {
+        let wallet = with_a_new_subaccount().await;
+
+        assert_eq!(sizes(&wallet.accounts[0]), ["5"]);
+    }
+
+    #[tokio::test]
+    async fn closes_a_gap_once_rest_has_the_missing_fills() {
+        let (lighter, _socket) = Lighter::with_gap().await;
+
+        lighter.answer(&format!("trades/{MAIN}"), trades(10..=40, ""));
+        pass(Duration::from_secs(300)).await;
+
+        let wallet = lighter
+            .until("reconciliation", |w| {
+                w.accounts[0].trades.coverage == Coverage::Continuous
+            })
+            .await;
+        assert_eq!(fill_ids(&wallet.accounts[0]), (10..=40).collect::<Vec<_>>());
+    }
+}
+
+mod discovery {
+    use super::*;
+
+    /// Lighter refused the first discovery of `WALLET`.
+    async fn rate_limited() -> Lighter {
+        let lighter = Lighter::start().await;
+        lighter.answer_with(&format!("account/{WALLET}"), 429, too_many_requests());
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        lighter.until("the failure", |w| w.error.is_some()).await;
+        lighter
+    }
+
+    fn too_many_requests() -> Value {
+        json!({"code": 23000, "message": "Too Many Requests!"})
+    }
+
+    fn internal_error() -> Value {
+        json!({"code": 29500, "message": "internal"})
+    }
+
+    #[tokio::test]
+    async fn failure_leaves_the_wallet_unresolved() {
+        let lighter = rate_limited().await;
+
+        let wallet = lighter.wallet().await;
+
+        assert!(!wallet.resolved, "{wallet:#?}");
+    }
+
+    #[tokio::test]
+    async fn retry_resolves_the_wallet_and_clears_the_error() {
+        let lighter = rate_limited().await;
+
+        lighter.accounts(WALLET, &[MAIN]);
+
+        let wallet = lighter.until("a retry", |w| w.resolved).await;
+        assert_eq!((wallet.error, wallet.accounts.len()), (None, 1));
+    }
+
+    #[tokio::test]
+    async fn retry_starts_the_stream() {
+        let mut lighter = rate_limited().await;
+
+        lighter.accounts(WALLET, &[MAIN]);
+
+        let mut socket = lighter.socket().await;
+        assert_eq!(socket.request().await, ("subscribe".to_owned(), MAIN));
+    }
+
+    #[tokio::test]
+    async fn retry_takes_priority_over_history() {
+        let accounts: Vec<i64> = (100..118).collect();
+        let (lighter, mut socket) = Lighter::connected(&accounts).await;
+        for _ in &accounts {
+            let id = socket.subscribed().await;
+            socket.acknowledge(id, json!({}));
+        }
+        let key = format!("account/{OTHER}");
+        lighter.answer_with(&key, 429, too_many_requests());
+        lighter.tracker.subscribe(OTHER).await.unwrap();
+        lighter.until_requested(&key, 1).await;
+
+        lighter.accounts(OTHER, &[SUB]);
+        let failed = Instant::now();
+        drive_by(Duration::from_millis(250), "the retry", async {
+            while !lighter.tracker.snapshot(OTHER).await.unwrap().resolved {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        let waited = failed.elapsed();
+        assert!(waited < Duration::from_secs(30), "waited {waited:?}");
+    }
+
+    #[tokio::test]
+    async fn repeated_failure_does_not_starve_other_wallets() {
+        // REST trails the stream at first, which leaves a gap for reconciliation to close.
+        let (lighter, _socket) =
+            Lighter::tracking(json!({"trades": {"0": [fill(40, MAIN)]}}), trades([10], "")).await;
+        lighter.answer(&format!("trades/{MAIN}"), trades(10..=40, ""));
+        let failing = format!("account/{OTHER}");
+        lighter.answer_with(&failing, 500, internal_error());
+        lighter.tracker.subscribe(OTHER).await.unwrap();
+
+        pass(Duration::from_secs(900)).await;
+
+        let coverage = lighter.wallet().await.accounts[0].trades.coverage;
+        let attempts = lighter.requested(&failing);
+        assert!(
+            coverage == Coverage::Continuous && attempts > 1,
+            "{coverage:?} after {attempts} failing attempts"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_wait_behind_first_discoveries() {
+        let lighter = Lighter::start().await;
+        let mut wallets: Vec<String> = (0..6).map(|i| format!("0x{i:040x}")).collect();
+        for wallet in &wallets {
+            lighter.answer_with(&format!("account/{wallet}"), 500, internal_error());
+            lighter.tracker.subscribe(wallet).await.unwrap();
+        }
+
+        pass(Duration::from_secs(300)).await;
+
+        wallets.retain(|wallet| lighter.requested(&format!("account/{wallet}")) == 0);
+        assert!(wallets.is_empty(), "never asked for {wallets:?}");
+    }
+}
+
+/// Late arrivals only add time, so the lower bounds hold on a slow machine too.
+mod pacing {
+    use super::*;
+
+    const ACCOUNTS: i64 = 6;
+
+    /// When each subscribe and each REST request arrived while syncing a wallet of six accounts.
+    async fn first_sync() -> (Vec<Duration>, Vec<(Duration, String)>) {
+        let mut lighter = Lighter::start().await;
+        lighter.accounts(WALLET, &(1..=ACCOUNTS).collect::<Vec<_>>());
+        let started = Instant::now();
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        let mut socket = lighter.socket().await;
+        let mut subscribes = Vec::new();
+        for _ in 0..ACCOUNTS {
+            let account = socket.subscribed().await;
+            subscribes.push(started.elapsed());
+            socket.acknowledge(account, json!({}));
+        }
+        lighter
+            .until("every backfill", |w| w.accounts.iter().all(settled))
+            .await;
+        let rest = lighter.rest.lock().unwrap();
+        let requests = rest.requests.iter();
+        let requests = requests.map(|(at, key)| (*at - started, key.clone()));
+        (subscribes, requests.collect())
+    }
+
+    #[tokio::test]
+    async fn subscribes_are_700_ms_apart() {
+        let (subscribes, _) = first_sync().await;
+
+        let gap = Duration::from_millis(700);
+        assert!(
+            (0..).zip(&subscribes).all(|(n, at)| *at + STEP >= n * gap),
+            "{subscribes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_are_2_seconds_apart() {
+        let (_, requests) = first_sync().await;
+
+        let gap = Duration::from_secs(2);
+        assert!(
+            (0..)
+                .zip(&requests)
+                .all(|(n, (at, _))| *at + STEP >= n * gap),
+            "{requests:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_sync_costs_one_discovery_and_two_requests_per_account() {
+        let (_, requests) = first_sync().await;
+
+        assert_eq!(requests.len(), 1 + 2 * 6, "{requests:#?}");
+    }
+}
+
+mod limits {
+    use super::*;
+
+    #[tokio::test]
+    async fn accounts_beyond_the_upstream_limit_are_reported() {
+        let lighter = Lighter::start().await;
+        lighter.accounts(WALLET, &(1..=201).collect::<Vec<_>>());
+
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+
+        let wallet = lighter.until("the accounts", |w| w.resolved).await;
+        assert_eq!((wallet.accounts.len(), wallet.omitted), (200, vec![201]));
+    }
+
+    #[tokio::test]
+    async fn freed_slots_go_to_omitted_accounts_at_once() {
+        let lighter = Lighter::start().await;
+        lighter.accounts(OTHER, &(1000..1200).collect::<Vec<_>>());
+        lighter.accounts(WALLET, &[MAIN]);
+        lighter.tracker.subscribe(OTHER).await.unwrap();
+        drive("the full wallet", async {
+            while !lighter.tracker.snapshot(OTHER).await.unwrap().resolved {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        lighter.tracker.subscribe(WALLET).await.unwrap();
+        lighter.until("the omission", |w| w.omitted == [MAIN]).await;
+
+        lighter.tracker.unsubscribe(OTHER).await.unwrap();
+        let freed = Instant::now();
+        lighter
+            .until("the pickup", |w| !w.accounts.is_empty())
+            .await;
+
+        let waited = freed.elapsed();
+        assert!(waited < Duration::from_secs(60), "waited {waited:?}");
+    }
+}
+
+mod shutdown {
+    use super::*;
+
+    #[tokio::test]
+    async fn stops_every_handle() {
+        let (lighter, _socket) = Lighter::idle().await;
+
+        lighter.tracker.clone().shutdown().await;
+
+        assert_eq!(lighter.tracker.list().await, Err(Error::Stopped));
+    }
+
+    #[tokio::test]
+    async fn returns_when_already_stopped() {
+        let (lighter, _socket) = Lighter::idle().await;
+        lighter.tracker.shutdown().await;
+
+        drive("a second shutdown", lighter.tracker.shutdown()).await;
+    }
+
+    #[tokio::test]
+    async fn closes_the_connection() {
+        let (lighter, mut socket) = Lighter::idle().await;
+
+        lighter.tracker.shutdown().await;
+
+        socket.closed().await;
+    }
+
+    #[tokio::test]
+    async fn happens_when_the_last_handle_is_dropped() {
+        let (lighter, mut socket) = Lighter::idle().await;
+        let Lighter {
+            tracker,
+            _manual_clock,
+            ..
+        } = lighter;
+
+        drop(tracker);
+
+        socket.closed().await;
+    }
+}
+
+mod viewers {
+    use super::*;
+
+    /// 300 fills arrived without the returned receiver being read.
+    async fn overrun() -> (Lighter, Socket, broadcast::Receiver<Arc<Update>>) {
+        let (lighter, socket) = Lighter::idle().await;
+        let (_, lagging) = lighter.tracker.watch(WALLET).await.unwrap();
+        for id in 1..=300 {
+            socket.fills(MAIN, &[fill(id, MAIN)]);
+        }
+        lighter
+            .until("300 fills", |w| w.accounts[0].trades.entries.len() == 300)
+            .await;
+        (lighter, socket, lagging)
+    }
+
+    #[tokio::test]
+    async fn each_get_every_fill_once() {
+        let (lighter, socket) = Lighter::idle().await;
+        let (_, mut first) = lighter.tracker.watch(WALLET).await.unwrap();
+        let (_, mut second) = lighter.tracker.watch(WALLET).await.unwrap();
+        drop(lighter.tracker.watch(WALLET).await.unwrap());
+
+        socket.fills(MAIN, &[fill(1, MAIN)]);
+        socket.fills(MAIN, &[fill(1, MAIN), fill(2, MAIN)]);
+        lighter
+            .until("two fills", |w| w.accounts[0].trades.entries.len() == 2)
+            .await;
+
+        assert_eq!(
+            [new_fills(&mut first), new_fills(&mut second)],
+            [[1, 2], [1, 2]]
+        );
+    }
+
+    #[tokio::test]
+    async fn can_leave_without_ending_the_tracking() {
+        let (lighter, _held) = Lighter::discovering().await;
+
+        drop(lighter.tracker.watch(WALLET).await.unwrap());
+
+        assert_eq!(lighter.tracker.list().await.unwrap(), [WALLET]);
+    }
+
+    #[tokio::test]
+    async fn lag_when_too_slow() {
+        let (_lighter, _socket, mut lagging) = overrun().await;
+
+        assert_matches!(
+            lagging.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        );
+    }
+
+    #[tokio::test]
+    async fn resume_from_a_fresh_watch_after_lagging() {
+        let (lighter, socket, _lagging) = overrun().await;
+
+        let (wallet, mut fresh) = lighter.tracker.watch(WALLET).await.unwrap();
+        socket.fills(MAIN, &[fill(301, MAIN)]);
+        lighter
+            .until("next fill", |w| w.accounts[0].trades.entries.len() == 301)
+            .await;
+
+        let held = wallet.accounts[0].trades.entries.len();
+        assert_eq!((held, new_fills(&mut fresh)), (300, vec![301]));
+    }
+
+    #[tokio::test]
+    async fn resync_after_a_disconnect() {
+        let (lighter, socket) = Lighter::idle().await;
+        let (_, mut updates) = lighter.tracker.watch(WALLET).await.unwrap();
+
+        drop(socket);
+        lighter.until("the loss", |w| !w.accounts[0].live).await;
+
+        assert!(resynced(&mut updates), "no resync");
+    }
+
+    #[tokio::test]
+    async fn resync_after_an_account_snapshot() {
+        let (mut lighter, socket) = Lighter::idle().await;
+        drop(socket);
+        let mut socket = lighter.socket().await;
+        socket.subscribed().await;
+        // A finished backfill resyncs too, which would hide a missing one here.
+        let _held = lighter.hold(&format!("trades/{MAIN}"));
+        let (_, mut updates) = lighter.tracker.watch(WALLET).await.unwrap();
+
+        socket.send(json!({"type": "subscribed/account_all", "account": MAIN}));
+        lighter.until("the snapshot", |w| w.accounts[0].live).await;
+
+        assert!(resynced(&mut updates), "no resync");
+    }
+
+    #[tokio::test]
+    async fn resync_after_a_stats_snapshot() {
+        let (mut lighter, socket) = Lighter::idle().await;
+        drop(socket);
+        let mut socket = lighter.socket().await;
+        socket.subscribed().await;
+        socket.send(json!({"type": "subscribed/account_all", "account": MAIN}));
+        lighter
+            .until("the backfill", |w| {
+                w.accounts[0].live && settled(&w.accounts[0])
+            })
+            .await;
+        let (_, mut updates) = lighter.tracker.watch(WALLET).await.unwrap();
+
+        socket.send(json!({"type": "subscribed/user_stats", "channel": format!("user_stats:{MAIN}"), "stats": {}}));
+        lighter
+            .until("the stats", |w| w.accounts[0].stats_live)
+            .await;
+
+        assert!(resynced(&mut updates), "no resync");
+    }
+}
+
+mod core_views {
+    use lighter_wallet_tracker::core::{Portfolio, merge_trades};
+
+    use super::*;
+
+    /// One open and one closed position, and fills 9 and 10.
+    async fn tracked() -> Wallet {
+        let held = json!({
+            "positions": {"0": {"position": "0"}, "1": {"market_id": 1, "position": "2", "sign": 1, "position_value": "10"}},
+            "trades": {"0": [fill(10, MAIN)]},
+        });
+        let (lighter, _socket) = Lighter::tracking(held, trades([10, 9], "")).await;
+        lighter.wallet().await
+    }
+
+    #[tokio::test]
+    async fn tracked_positions_include_closed_ones() {
+        let wallet = tracked().await;
+
+        assert_eq!(sizes(&wallet.accounts[0]), ["0", "2"]);
+    }
+
+    #[tokio::test]
+    async fn portfolio_of_tracked_accounts_drops_closed_positions() {
+        let wallet = tracked().await;
+
+        let accounts = wallet.accounts.into_iter().map(|a| a.account);
+        let portfolio = Portfolio::new(accounts.collect());
+
+        assert_eq!(portfolio.positions().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn tracked_fills_merge_into_recent_trades() {
+        let wallet = tracked().await;
+
+        let accounts = wallet.accounts.iter();
+        let fills = accounts.map(|a| (a.account.account_index, a.trades.entries.values()));
+
+        assert_eq!(merge_trades(fills, 10).len(), 2);
     }
 }

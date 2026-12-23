@@ -9,10 +9,13 @@ use crate::data::lighter::{self, Account, Asset, Client, MarketKind, Position, T
 /// Lighter serves 100 fills per page, so one page per account always covers the newest 100.
 pub const MAX_RECENT_TRADES: usize = 100;
 
+/// Why a wallet query failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The address is not `0x` followed by 40 hex digits. Nothing was requested.
     #[error("expected 0x followed by 40 hex digits")]
     InvalidAddress,
+    /// Lighter could not be reached or refused the request.
     #[error(transparent)]
     Lighter(#[from] lighter::Error),
 }
@@ -24,14 +27,18 @@ pub struct Totals {
     pub perp_equity: Decimal,
     /// Cross collateral as reported by the REST account.
     pub collateral: Decimal,
+    /// USDC free to open positions or withdraw.
     pub available_balance: Decimal,
+    /// Unrealized PnL of the open perp positions.
     pub unrealized_pnl: Decimal,
+    /// Value of the long positions. Zero or positive.
     pub long_exposure: Decimal,
     /// Negative, so `long_exposure + short_exposure` is the net exposure.
     pub short_exposure: Decimal,
 }
 
 impl Totals {
+    /// Adds up the given accounts. Pass one account for its own figures.
     pub fn of<'a>(accounts: impl IntoIterator<Item = &'a Account>) -> Self {
         let mut totals = Self::default();
         for account in accounts {
@@ -60,12 +67,15 @@ pub struct Portfolio {
     /// Main account and subaccounts with only open positions and nonzero assets.
     /// `Totals::of([account])` gives the figures of a single one.
     pub accounts: Vec<Account>,
+    /// Sum over `accounts`.
     pub totals: Totals,
     /// Balances added up by asset ID. `margin_mode` is a setting of each account, so it is empty here.
     pub assets: Vec<Asset>,
 }
 
 impl Portfolio {
+    /// Combines the accounts of one wallet, dropping closed positions and empty balances.
+    /// Also the way to view accounts held by the tracker.
     pub fn new(mut accounts: Vec<Account>) -> Self {
         let mut assets = BTreeMap::new();
         for account in &mut accounts {
@@ -105,18 +115,25 @@ pub async fn portfolio(client: &Client, address: &str) -> Result<Portfolio, Erro
     Ok(Portfolio::new(trading_accounts(client, &address).await?))
 }
 
+/// Which side of a fill the account took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
+    /// The account was the bid.
     Buy,
+    /// The account was the ask.
     Sell,
 }
 
 /// What a perp fill did to the account's position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionAction {
+    /// From no position to one.
     Open,
+    /// Added to the position.
     Increase,
+    /// Cut the position without closing it.
     Reduce,
+    /// Brought the position to zero.
     Close,
     /// Closed the position and opened the opposite one.
     Flip,
@@ -125,7 +142,9 @@ pub enum PositionAction {
 /// One account's side of a fill. A trade inside the wallet yields one per side.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountTrade {
+    /// The account this row belongs to.
     pub account_index: i64,
+    /// What that account did in the fill.
     pub side: Side,
     /// `None` for spot, or when Lighter did not report the prior position.
     pub action: Option<PositionAction>,

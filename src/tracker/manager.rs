@@ -21,14 +21,19 @@ const RECONCILE_AFTER: Duration = Duration::from_secs(300);
 /// Time Lighter gets to answer a subscribe with both snapshots.
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Why a tracker call failed. Upstream failures are not errors here: see [`Wallet::error`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    /// The address is not `0x` followed by 40 hex digits.
     #[error("expected 0x followed by 40 hex digits")]
     InvalidAddress,
+    /// The wallet is not tracked. Subscribe first.
     #[error("wallet is not subscribed")]
     NotSubscribed,
+    /// The tracker is full. Unsubscribe a wallet to make room.
     #[error("at most {MAX_ACCOUNTS} wallets can be tracked")]
     TooManyWallets,
+    /// The tracker was shut down or its task ended.
     #[error("tracker has stopped")]
     Stopped,
 }
@@ -54,8 +59,11 @@ pub enum Update {
     /// Changed positions and assets, plus fills and funding not seen before.
     /// `assets: None` means unchanged.
     Account(AccountAll),
+    /// New margin figures of one account, complete each time.
     Stats {
+        /// Account index.
         account: i64,
+        /// The figures that replace the earlier ones.
         stats: UserStats,
     },
     /// More than a delta changed: call [`Tracker::watch`] again for fresh state.

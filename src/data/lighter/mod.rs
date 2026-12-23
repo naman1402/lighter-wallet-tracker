@@ -26,18 +26,32 @@ const AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION
 /// Errors from the Lighter REST client and WebSocket.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A PnL period that starts before 1970 or ends before it starts. Nothing was requested.
     #[error("PnL requires 0 <= start <= end in Unix seconds")]
     InvalidTimeRange,
+    /// The request got no answer: DNS, TLS, timeout or a dropped connection.
     #[error("http request failed: {0}")]
     Http(#[from] reqwest::Error),
     /// Non-2xx response without a Lighter error body (proxy errors, outages).
     #[error("http {status}: {body}")]
-    Status { status: u16, body: String },
+    Status {
+        /// HTTP status code.
+        status: u16,
+        /// First 512 bytes of the response body.
+        body: String,
+    },
     /// Lighter rejected the request, e.g. 21103 bad address, 23000 rate limited.
     #[error("lighter error {code}: {message}")]
-    Api { code: i64, message: String },
+    Api {
+        /// Lighter's result code.
+        code: i64,
+        /// Lighter's explanation.
+        message: String,
+    },
+    /// The answer was not the JSON this client expects.
     #[error("unexpected response: {0}")]
     Decode(#[from] serde_json::Error),
+    /// The WebSocket handshake or a frame failed.
     #[error("websocket: {0}")]
     WebSocket(Box<tokio_tungstenite::tungstenite::Error>),
     /// The socket is gone (server close, shutdown, stale or lagging consumer).

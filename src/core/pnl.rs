@@ -10,7 +10,9 @@ const LIVE_SLACK: i64 = 60;
 /// Trading result of a period in USDC. Transfers, staking and pools are not in it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PnlChange {
+    /// Change in cumulative perp trading PnL.
     pub perp: Decimal,
+    /// Change in cumulative spot trading PnL.
     pub spot: Decimal,
     /// Perp and spot volume. A trade inside the wallet counts for both accounts.
     pub volume: Decimal,

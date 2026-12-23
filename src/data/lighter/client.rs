@@ -13,7 +13,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// PnL chart bucket. Lighter serves hourly points for about the last 10 days only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
+    /// One point per hour.
     Hour,
+    /// One point per UTC day.
     Day,
 }
 

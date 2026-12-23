@@ -30,15 +30,29 @@ const EVENT_BUFFER: usize = 4096;
 #[derive(Debug)]
 pub enum Event {
     /// `snapshot` marks the subscribe reply; otherwise a delta.
-    AccountAll { snapshot: bool, data: AccountAll },
-    UserStats {
+    AccountAll {
+        /// The full state sent in reply to a subscribe.
         snapshot: bool,
+        /// The account's portfolio and its new fills and funding.
+        data: AccountAll,
+    },
+    /// Margin figures of one account.
+    UserStats {
+        /// The first figures sent in reply to a subscribe.
+        snapshot: bool,
+        /// Account index, taken from the channel name.
         account: i64,
+        /// The figures, complete each time.
         stats: UserStats,
     },
     /// Lighter rejected a request, e.g. 30005 invalid channel. The socket stays open.
     /// Errors can omit the channel, so track snapshot acknowledgements separately.
-    Error { code: i64, message: String },
+    Error {
+        /// Lighter's result code.
+        code: i64,
+        /// Lighter's explanation.
+        message: String,
+    },
     /// The server is draining: connect again now. This socket streams until it closes.
     Shutdown,
     /// Last event before the receiver closes: reconnect, resubscribe and backfill over REST.
@@ -57,6 +71,7 @@ impl Connection {
         self.send("subscribe", account)
     }
 
+    /// Unsubscribes both channels of the account.
     pub fn unsubscribe(&self, account: i64) -> Result<(), Error> {
         self.send("unsubscribe", account)
     }

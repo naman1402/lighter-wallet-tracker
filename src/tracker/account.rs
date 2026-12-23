@@ -9,6 +9,7 @@ pub struct TrackedAccount {
     /// REST account with positions, assets and margin figures updated from the stream.
     /// Raw: positions include closed ones of size zero, which [`Portfolio::new`](crate::core::Portfolio::new) drops.
     pub account: Account,
+    /// Latest margin figures from the stream. `None` until the first ones arrive.
     pub stats: Option<UserStats>,
     /// Positions, assets, fills and funding are streaming; otherwise they are last known.
     pub live: bool,
