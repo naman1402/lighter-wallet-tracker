@@ -20,7 +20,7 @@ pub const MAINNET_API: &str = "https://mainnet.zklighter.elliot.ai";
 /// Mainnet read-only WebSocket URL.
 pub const MAINNET_WS: &str = "wss://mainnet.zklighter.elliot.ai/stream?readonly=true";
 
-/// Sent by both transports.
+/// Sent by both transports. Lighter's CDN answers 403 without a User-Agent.
 const AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// Errors from the Lighter REST client and WebSocket.

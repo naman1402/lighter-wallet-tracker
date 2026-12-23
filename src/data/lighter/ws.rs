@@ -103,7 +103,6 @@ pub async fn connect(url: &str) -> Result<(Connection, mpsc::Receiver<Event>), E
 
 async fn handshake(url: &str) -> Result<Socket, Error> {
     let mut request = url.into_client_request()?;
-    // Lighter's CDN answers 403 to handshakes without a User-Agent.
     request
         .headers_mut()
         .insert(USER_AGENT, HeaderValue::from_static(super::AGENT));
@@ -138,7 +137,6 @@ async fn run(
             drop(socket);
             // Subscribing must fail from now on, even while the consumer still drains events.
             drop(commands);
-            // The consumer may be gone already; nothing left to tell then.
             let _ = events.send(Event::Disconnected(reason)).await;
         }
     }
@@ -238,7 +236,6 @@ fn decode(text: &str) -> Result<Incoming, Error> {
         },
         ("subscribed" | "update", "user_stats") => {
             let message: StatsMessage = serde_json::from_str(text)?;
-            // Only the channel name ("user_stats:{account}") says whose stats these are.
             let account = message
                 .channel
                 .rsplit_once(':')

@@ -29,7 +29,6 @@ impl PnlChange {
         Some(Self {
             perp: last.trade_pnl - first.trade_pnl,
             spot: last.trade_spot_pnl - first.trade_spot_pnl,
-            // A point's volume covers the time since the point before it.
             volume: rest.iter().map(|p| p.volume).sum(),
         })
     }

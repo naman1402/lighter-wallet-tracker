@@ -11,8 +11,8 @@ subaccounts. Never sign transactions, submit orders or request private keys.
 - Before writing or reviewing Rust, read `.agents/skills/rust-best-practices`
   and `.agents/skills/rust-async-patterns` and apply them.
 - Register integration tests in the singular `test/` directory with explicit
-  `[[test]]` entries in Cargo.toml. Keep CI tests offline. Test one behaviour
-  per function, group tests in `mod` blocks and share setup through helpers.
+  `[[test]]` entries in Cargo.toml. Keep CI tests offline. Test one scenario
+  per function with a few assertions, and group tests in `mod` blocks.
 - The library denies `missing_docs`. Document every public item.
 - Only the main agent commits, after review. Use one-line commit messages
   without co-author trailers. Keep local skills in `.agents/` uncommitted.

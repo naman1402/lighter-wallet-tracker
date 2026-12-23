@@ -2,7 +2,7 @@ use std::assert_matches;
 use std::collections::BTreeMap;
 
 use lighter_wallet_tracker::core::{
-    self, PnlChange, Portfolio, PositionAction, Side, Totals, WalletPnl, exposure, merge_trades,
+    self, PnlChange, PositionAction, Side, Totals, WalletPnl, exposure, merge_trades,
     normalize_address, portfolio, recent_trades, wallet_pnl,
 };
 use lighter_wallet_tracker::data::lighter::{
@@ -47,14 +47,10 @@ mod normalize_address {
     const CANONICAL: &str = "0x0e5b96226f0744dde3afb8225564f7b817759a71";
 
     #[test]
-    fn lowercases_a_mixed_case_address() {
-        assert_eq!(normalize_address(ADDRESS).as_deref(), Some(CANONICAL));
-    }
-
-    #[test]
-    fn accepts_an_uppercase_prefix() {
-        let address = ADDRESS.to_uppercase();
-        assert_eq!(normalize_address(&address).as_deref(), Some(CANONICAL));
+    fn lowercases_the_digits_and_the_prefix() {
+        for address in [ADDRESS, &ADDRESS.to_uppercase()] {
+            assert_eq!(normalize_address(address).as_deref(), Some(CANONICAL));
+        }
     }
 
     #[test]
@@ -69,9 +65,15 @@ mod normalize_address {
 mod portfolio {
     use super::*;
 
+    #[tokio::test]
+    async fn rejects_an_invalid_address_without_a_request() {
+        let result = portfolio(&offline_client(), "0x1234").await;
+        assert_matches!(result, Err(core::Error::InvalidAddress));
+    }
+
     /// A main account and a subaccount served twice, next to a pool and another owner's account.
-    /// Returns the request lines too.
-    async fn linked_wallet() -> (Portfolio, Vec<String>) {
+    #[tokio::test]
+    async fn covers_only_the_trading_accounts_of_the_wallet() {
         let owner = "0x0e5b96226F0744DDE3AFB8225564f7B817759a71";
         let sub = format!(
             r#"{{"account_index":20,"account_type":1,"l1_address":"{owner}","collateral":"100","available_balance":"60",
@@ -95,30 +97,15 @@ mod portfolio {
             r#"{{"code":200,"accounts":[{sub},{main},{pool},{foreign},{sub}]}}"#
         )])
         .await;
+
         let wallet = portfolio(&client, owner).await.unwrap();
-        (wallet, server.await.unwrap())
-    }
 
-    #[tokio::test]
-    async fn rejects_an_invalid_address_without_a_request() {
-        let result = portfolio(&offline_client(), "0x1234").await;
-        assert_matches!(result, Err(core::Error::InvalidAddress));
-    }
-
-    #[tokio::test]
-    async fn requests_the_lowercase_address_once() {
-        let (_, requests) = linked_wallet().await;
         assert_eq!(
-            requests,
+            server.await.unwrap(),
             [
                 "GET /api/v1/account?by=l1_address&value=0x0e5b96226f0744dde3afb8225564f7b817759a71 HTTP/1.1"
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn totals_cover_only_the_wallets_trading_accounts() {
-        let (wallet, _) = linked_wallet().await;
         assert_eq!(
             wallet.totals,
             Totals {
@@ -130,31 +117,16 @@ mod portfolio {
                 short_exposure: dec("-800"),
             }
         );
-    }
-
-    #[tokio::test]
-    async fn totals_of_one_account_leave_out_the_others() {
-        let (wallet, _) = linked_wallet().await;
         let sub = Totals::of([&wallet.accounts[1]]);
         assert_eq!(
             (sub.perp_equity, sub.long_exposure),
             (dec("96.5"), dec("0"))
         );
-    }
-
-    #[tokio::test]
-    async fn positions_are_the_open_ones_with_their_account() {
-        let (wallet, _) = linked_wallet().await;
         let positions: Vec<_> = wallet
             .positions()
             .map(|(account, p)| (account, p.market_id, exposure(p)))
             .collect();
         assert_eq!(positions, [(10, 0, dec("3200")), (20, 0, dec("-800"))]);
-    }
-
-    #[tokio::test]
-    async fn assets_are_summed_by_id_without_empty_ones() {
-        let (wallet, _) = linked_wallet().await;
         let assets: Vec<_> = wallet
             .assets
             .iter()
@@ -183,20 +155,16 @@ mod portfolio {
 mod merge_trades {
     use super::*;
 
-    /// A liquidation of account 20 that account 10 of the same wallet bought.
-    fn internal_liquidation() -> Trade {
-        Trade {
-            kind: TradeType::Liquidation,
-            ..fill(7, 10, 20, "0", "2")
-        }
-    }
-
     #[test]
-    fn sorts_the_fills_of_all_accounts_newest_first() {
-        let main = [fill(9, 10, 99, "2", "0")];
-        let sub = [fill(1, 20, 99, "0", "0"), fill(8, 99, 20, "0", "-1")];
+    fn keeps_the_newest_fills_of_all_accounts_without_counting_repeats() {
+        let main = [9, 9].map(|id| fill(id, 10, 99, "2", "0"));
+        let sub = [
+            fill(1, 20, 99, "0", "0"),
+            fill(3, 20, 99, "0", "0"),
+            fill(8, 99, 20, "0", "-1"),
+        ];
 
-        let merged = merge_trades([(20, &sub[..]), (10, &main[..])], 9);
+        let merged = merge_trades([(20, &sub[..]), (10, &main[..])], 3);
 
         let rows: Vec<_> = merged
             .iter()
@@ -204,25 +172,29 @@ mod merge_trades {
             .collect();
         assert_eq!(
             rows,
-            [(9, 10, Side::Buy), (8, 20, Side::Sell), (1, 20, Side::Buy)]
+            [(9, 10, Side::Buy), (8, 20, Side::Sell), (3, 20, Side::Buy)]
         );
     }
 
     #[test]
-    fn keeps_both_sides_of_a_fill_between_two_accounts() {
-        let internal = internal_liquidation();
+    fn keeps_both_sides_of_a_liquidation_between_two_accounts() {
+        let internal = Trade {
+            kind: TradeType::Liquidation,
+            ..fill(7, 10, 20, "0", "2")
+        };
 
         let merged = merge_trades([(10, [&internal]), (20, [&internal])], 9);
 
         let rows: Vec<_> = merged
             .iter()
-            .map(|t| (t.account_index, t.side, t.action))
+            .map(|t| (t.account_index, t.side, t.action, t.trade.kind))
             .collect();
+        let (open, close) = (PositionAction::Open, PositionAction::Close);
         assert_eq!(
             rows,
             [
-                (10, Side::Buy, Some(PositionAction::Open)),
-                (20, Side::Sell, Some(PositionAction::Close)),
+                (10, Side::Buy, Some(open), TradeType::Liquidation),
+                (20, Side::Sell, Some(close), TradeType::Liquidation),
             ]
         );
     }
@@ -245,54 +217,25 @@ mod merge_trades {
         let merged = merge_trades([(10, [&streamed, &from_rest])], 9);
         assert_eq!(merged[0].trade.bid_account_pnl, Some(dec("-0.05")));
     }
-
-    #[test]
-    fn keeps_the_liquidation_kind() {
-        let merged = merge_trades([(20, [&internal_liquidation()])], 9);
-        assert_eq!(merged[0].trade.kind, TradeType::Liquidation);
-    }
-
-    #[test]
-    fn lists_a_repeated_fill_once() {
-        let internal = internal_liquidation();
-        let merged = merge_trades([(10, [&internal, &internal])], 9);
-        assert_eq!(merged.len(), 1, "{merged:?}");
-    }
-
-    #[test]
-    fn keeps_the_newest_up_to_the_limit_without_counting_repeats() {
-        let fills = [1, 8, 9, 9].map(|id| fill(id, 10, 99, "0", "0"));
-        let merged = merge_trades([(10, &fills)], 2);
-        let ids: Vec<_> = merged.iter().map(|t| t.trade.trade_id).collect();
-        assert_eq!(ids, [9, 8]);
-    }
 }
 
 mod position_action {
     use super::*;
 
-    /// Signed size before a taker buys 2, the opposite size before the maker sells 2, and the action.
-    const CASES: [(&str, &str, PositionAction); 5] = [
-        ("0", "0", PositionAction::Open),
-        ("1", "-1", PositionAction::Increase),
-        ("-3", "3", PositionAction::Reduce),
-        ("-2", "2", PositionAction::Close),
-        ("-1", "1", PositionAction::Flip),
-    ];
-
     #[test]
-    fn of_a_taker_follows_its_prior_signed_size() {
-        for (taker, maker, expected) in CASES {
-            let merged = merge_trades([(10, [&fill(1, 10, 20, taker, maker)])], 1);
-            assert_eq!(merged[0].action, Some(expected), "taker held {taker}");
-        }
-    }
-
-    #[test]
-    fn of_a_maker_follows_its_prior_signed_size() {
-        for (taker, maker, expected) in CASES {
-            let merged = merge_trades([(20, [&fill(1, 10, 20, taker, maker)])], 1);
-            assert_eq!(merged[0].action, Some(expected), "maker held {maker}");
+    fn follows_the_prior_signed_size_of_taker_and_maker() {
+        // Signed size before the taker buys 2, the opposite before the maker sells 2, and the action of both.
+        for (taker, maker, expected) in [
+            ("0", "0", PositionAction::Open),
+            ("1", "-1", PositionAction::Increase),
+            ("-3", "3", PositionAction::Reduce),
+            ("-2", "2", PositionAction::Close),
+            ("-1", "1", PositionAction::Flip),
+        ] {
+            let trade = fill(1, 10, 20, taker, maker);
+            let merged = merge_trades([(10, [&trade]), (20, [&trade])], 2);
+            let actions: Vec<_> = merged.iter().map(|t| t.action).collect();
+            assert_eq!(actions, [Some(expected); 2], "taker held {taker}");
         }
     }
 
@@ -321,21 +264,31 @@ mod position_action {
 mod recent_trades {
     use super::*;
 
-    /// Trades of two accounts, where the second one's perp fill is a binary option instead.
-    /// Returns the request lines too.
-    async fn two_accounts() -> (Vec<core::AccountTrade>, Vec<String>) {
+    #[tokio::test]
+    async fn labels_the_fills_of_every_account_without_binary_options() {
         let fixture = include_str!("fixtures/trades.json").to_owned();
+        // The second account's perp fill is a binary option instead.
         let options = fixture.replace(r#""perps""#, r#""bo""#);
         let (client, server) = serve(vec![fixture, options]).await;
+
         let trades = recent_trades(&client, &[46671, 702384], usize::MAX)
             .await
             .unwrap();
-        (trades, server.await.unwrap())
-    }
 
-    #[tokio::test]
-    async fn requests_every_account() {
-        let (_, requests) = two_accounts().await;
+        let rows: Vec<_> = trades
+            .iter()
+            .map(|t| (t.account_index, t.trade.market_kind, t.side, t.action))
+            .collect();
+        // Bought 33.15 at -3590.70, and a spot fill has no position to act on.
+        let reduce = Some(PositionAction::Reduce);
+        assert_eq!(
+            rows,
+            [
+                (46671, MarketKind::Perps, Side::Buy, reduce),
+                (46671, MarketKind::Spot, Side::Sell, None)
+            ]
+        );
+        let requests = server.await.unwrap();
         let asked: Vec<_> = requests
             .iter()
             .map(|r| r.split('&').next().unwrap())
@@ -347,35 +300,6 @@ mod recent_trades {
                 "GET /api/v1/trades?account_index=702384",
             ]
         );
-    }
-
-    #[tokio::test]
-    async fn leaves_out_binary_options() {
-        let (trades, _) = two_accounts().await;
-        let kinds: Vec<_> = trades
-            .iter()
-            .map(|t| (t.account_index, t.trade.market_kind))
-            .collect();
-        assert_eq!(
-            kinds,
-            [(46671, MarketKind::Perps), (46671, MarketKind::Spot)]
-        );
-    }
-
-    #[tokio::test]
-    async fn labels_a_buy_against_a_larger_short_as_reducing_it() {
-        let (trades, _) = two_accounts().await;
-        // Bought 33.15 at -3590.70.
-        assert_eq!(
-            (trades[0].side, trades[0].action),
-            (Side::Buy, Some(PositionAction::Reduce))
-        );
-    }
-
-    #[tokio::test]
-    async fn gives_a_spot_fill_a_side_but_no_action() {
-        let (trades, _) = two_accounts().await;
-        assert_eq!((trades[1].side, trades[1].action), (Side::Sell, None));
     }
 
     #[tokio::test]
@@ -456,44 +380,8 @@ mod wallet_pnl {
         WalletPnl::new(linked_charts(), Resolution::Day, start, end)
     }
 
-    /// Account 1 has every day. Account 2 starts on day 1 and lacks day 2.
-    fn gapped_pnl() -> WalletPnl {
-        let charts = BTreeMap::from([
-            (
-                1,
-                (0..5)
-                    .map(|day| point(day * DAY, "100", "0", "1"))
-                    .collect(),
-            ),
-            (
-                2,
-                vec![
-                    point(DAY, "10", "0", "0"),
-                    point(3 * DAY, "30", "0", "5"),
-                    point(4 * DAY, "35", "0", "2"),
-                ],
-            ),
-        ]);
-        WalletPnl::new(charts, Resolution::Day, 0, 4 * DAY)
-    }
-
-    /// One account without points and one with a single point.
-    fn pnl_without_two_points() -> WalletPnl {
-        let charts = BTreeMap::from([(1, vec![]), (2, vec![point(DAY, "7", "0", "3")])]);
-        WalletPnl::new(charts, Resolution::Day, 0, DAY)
-    }
-
-    /// Queries one account over HTTP and returns the request line too.
-    async fn queried_pnl() -> (WalletPnl, String) {
-        let (client, server) = serve(vec![include_str!("fixtures/pnl.json")]).await;
-        let pnl = wallet_pnl(&client, &[778157], Resolution::Day, DEC_22 + 5, NOW)
-            .await
-            .unwrap();
-        (pnl, server.await.unwrap().remove(0))
-    }
-
     #[test]
-    fn chart_sums_the_cumulative_points_of_all_accounts() {
+    fn sums_the_accounts_up_to_the_live_point() {
         let pnl = linked_pnl(DEC_22 + 5, NOW);
         assert_eq!(
             rows(&pnl.chart),
@@ -508,60 +396,61 @@ mod wallet_pnl {
                 ),
             ]
         );
-    }
-
-    #[test]
-    fn change_is_the_difference_from_the_baseline() {
-        let pnl = linked_pnl(DEC_22 + 5, NOW);
         // Volume is per point, so the baseline's belongs to the time before the period.
         let change = PnlChange {
             perp: dec("5.792111"),
             spot: dec("-0.07"),
             volume: dec("4357.141926"),
         };
-        assert_eq!(pnl.change, Some(change));
+        assert_eq!((pnl.change, pnl.complete), (Some(change), true));
     }
 
     #[test]
-    fn is_complete_when_the_live_point_covers_the_end() {
-        let pnl = linked_pnl(DEC_22 + 5, NOW);
-        assert!(pnl.complete, "{pnl:?}");
+    fn past_period_is_complete_only_when_it_ends_on_a_bucket_boundary() {
+        for (end, complete) in [
+            (DEC_23, true),
+            (DEC_23 + 30, false),
+            (DEC_23 + 3600, false),
+            (BEFORE_LIVE, false),
+        ] {
+            let pnl = linked_pnl(DEC_22 - DAY, end);
+            let times: Vec<_> = pnl.chart.iter().map(|p| p.timestamp).collect();
+            assert_eq!(
+                (&times[..], pnl.complete),
+                (&[DEC_22 - DAY, DEC_22, DEC_23][..], complete),
+                "ending {} s after the boundary",
+                end - DEC_23
+            );
+        }
     }
 
     #[test]
-    fn chart_of_a_past_period_drops_the_live_point() {
-        let pnl = linked_pnl(DEC_22 - DAY, DEC_23 + 3600);
-        let times: Vec<_> = pnl.chart.iter().map(|p| p.timestamp).collect();
-        assert_eq!(times, [DEC_22 - DAY, DEC_22, DEC_23]);
+    fn period_ending_on_a_boundary_leaves_out_the_trading_after_it() {
+        let points = vec![
+            point(0, "100", "0", "9"),
+            point(3600, "110", "0", "20"),
+            point(3610, "70", "0", "500"),
+        ];
+        let pnl = WalletPnl::new(BTreeMap::from([(1, points)]), Resolution::Hour, 0, 3600);
+        let change = pnl.change.unwrap();
+        assert_eq!(
+            (change.perp, change.volume, pnl.complete),
+            (dec("10"), dec("20"), true)
+        );
     }
 
     #[test]
-    fn is_incomplete_when_a_past_period_ends_mid_bucket() {
-        let pnl = linked_pnl(DEC_22 - DAY, DEC_23 + 3600);
-        assert!(!pnl.complete, "nothing covers the last hour: {pnl:?}");
-    }
+    fn counts_an_account_from_its_first_point_and_skips_times_it_lacks() {
+        let every_day = (0..5).map(|day| point(day * DAY, "100", "0", "1"));
+        let without_days_0_and_2 = vec![
+            point(DAY, "10", "0", "0"),
+            point(3 * DAY, "30", "0", "5"),
+            point(4 * DAY, "35", "0", "2"),
+        ];
+        let charts = BTreeMap::from([(1, every_day.collect()), (2, without_days_0_and_2)]);
 
-    #[test]
-    fn is_complete_when_a_past_period_ends_on_a_bucket_boundary() {
-        let pnl = linked_pnl(DEC_22 - DAY, DEC_23);
-        assert!(pnl.complete, "{pnl:?}");
-    }
+        let pnl = WalletPnl::new(charts, Resolution::Day, 0, 4 * DAY);
 
-    #[test]
-    fn chart_stops_at_the_last_bucket_when_the_period_ends_before_the_live_point() {
-        let pnl = linked_pnl(DEC_22, BEFORE_LIVE);
-        assert_eq!(pnl.chart.last().unwrap().timestamp, DEC_23);
-    }
-
-    #[test]
-    fn is_incomplete_when_the_period_ends_before_the_live_point() {
-        let pnl = linked_pnl(DEC_22, BEFORE_LIVE);
-        assert!(!pnl.complete, "the change stops at midnight: {pnl:?}");
-    }
-
-    #[test]
-    fn chart_leaves_out_times_a_running_account_lacks() {
-        let pnl = gapped_pnl();
         let zero = dec("0");
         assert_eq!(
             rows(&pnl.chart),
@@ -572,38 +461,26 @@ mod wallet_pnl {
                 (4 * DAY, dec("135"), zero, dec("3")),
             ]
         );
-    }
-
-    #[test]
-    fn change_counts_an_account_from_its_first_point() {
         let change = PnlChange {
             perp: dec("25"),
-            spot: dec("0"),
+            spot: zero,
             volume: dec("11"),
         };
-        assert_eq!(gapped_pnl().change, Some(change));
+        assert_eq!((pnl.change, pnl.complete), (Some(change), false));
     }
 
     #[test]
-    fn is_incomplete_when_an_account_has_no_baseline() {
-        let pnl = gapped_pnl();
-        assert!(!pnl.complete, "{pnl:?}");
-    }
-
-    #[test]
-    fn change_is_unknown_when_no_account_has_two_points() {
-        assert_eq!(pnl_without_two_points().change, None);
-    }
-
-    #[test]
-    fn is_incomplete_when_no_account_has_two_points() {
-        let pnl = pnl_without_two_points();
-        assert!(!pnl.complete, "{pnl:?}");
+    fn is_unknown_without_an_account_that_has_two_points() {
+        let too_few = BTreeMap::from([(1, vec![]), (2, vec![point(DAY, "7", "0", "3")])]);
+        for charts in [BTreeMap::new(), too_few] {
+            let pnl = WalletPnl::new(charts, Resolution::Day, 0, DAY);
+            assert_eq!((pnl.change, pnl.complete), (None, false), "{pnl:?}");
+        }
     }
 
     #[test]
     fn is_incomplete_when_the_only_account_lacks_a_day() {
-        for days in [vec![], vec![0], vec![0, 1], vec![0, 2]] {
+        for days in [vec![], vec![0], vec![0, 1], vec![0, 2], vec![1, 2]] {
             let points = days.iter().map(|d| point(d * DAY, "1", "0", "1")).collect();
             let charts = BTreeMap::from([(7, points)]);
             let pnl = WalletPnl::new(charts, Resolution::Day, 0, 2 * DAY);
@@ -611,79 +488,28 @@ mod wallet_pnl {
         }
     }
 
-    /// Hourly points of one account, as (timestamp, cumulative perp PnL, volume).
-    fn hourly(points: &[(i64, &str, &str)], start: i64, end: i64) -> WalletPnl {
-        let points = points
-            .iter()
-            .map(|&(t, pnl, volume)| point(t, pnl, "0", volume));
-        let charts = BTreeMap::from([(1, points.collect())]);
-        WalletPnl::new(charts, Resolution::Hour, start, end)
-    }
-
-    #[test]
-    fn period_ending_on_a_boundary_leaves_out_the_trading_after_it() {
-        let later = [(0, "100", "9"), (3600, "110", "20"), (3610, "70", "500")];
-        let pnl = hourly(&later, 0, 3600);
-        let change = pnl.change.unwrap();
-        assert_eq!(
-            (change.perp, change.volume, pnl.complete),
-            (dec("10"), dec("20"), true)
-        );
-    }
-
-    #[test]
-    fn is_incomplete_when_a_past_period_ends_seconds_after_a_boundary() {
-        let pnl = hourly(&[(0, "1", "0"), (3600, "2", "1")], 0, 3630);
-        assert!(!pnl.complete, "30 s after the last point are not covered");
-    }
-
     #[test]
     fn is_incomplete_when_one_account_is_stale_beside_a_fresh_one() {
-        let stale = vec![
-            point(0, "1", "0", "0"),
-            point(3600, "1", "0", "0"),
-            point(3700, "1", "0", "0"),
-        ];
-        let fresh = vec![
-            point(0, "1", "0", "0"),
-            point(3600, "1", "0", "0"),
-            point(4005, "1", "0", "0"),
-        ];
-        let charts = BTreeMap::from([(1, stale), (2, fresh)]);
+        let until = |live| [0, 3600, live].map(|t| point(t, "1", "0", "0")).to_vec();
+        let charts = BTreeMap::from([(1, until(3700)), (2, until(4005))]);
         let pnl = WalletPnl::new(charts, Resolution::Hour, 0, 4000);
         assert!(!pnl.complete, "account 1 ends 300 s early");
     }
 
-    #[test]
-    fn is_incomplete_when_only_the_baseline_is_missing() {
-        let pnl = hourly(&[(3600, "1", "0"), (7200, "2", "1")], 0, 7200);
-        assert!(!pnl.complete);
-    }
-
-    #[test]
-    fn is_incomplete_without_accounts() {
-        let pnl = WalletPnl::new(BTreeMap::new(), Resolution::Day, 0, DAY);
-        assert!(!pnl.complete, "{pnl:?}");
-    }
-
     #[tokio::test]
-    async fn requests_from_the_baseline_bucket() {
-        let (_, request) = queried_pnl().await;
+    async fn requests_from_the_baseline_bucket_and_clips_to_the_period() {
+        let (client, server) = serve(vec![include_str!("fixtures/pnl.json")]).await;
+
+        let pnl = wallet_pnl(&client, &[778157], Resolution::Day, DEC_22 + 5, NOW)
+            .await
+            .unwrap();
+
+        let request = server.await.unwrap().remove(0);
         let period = format!("start_timestamp={DEC_22}&end_timestamp={NOW}");
         assert!(request.contains(&period), "{request}");
-    }
-
-    #[tokio::test]
-    async fn keeps_only_the_points_inside_the_period() {
-        let (pnl, _) = queried_pnl().await;
         let points = &pnl.accounts[&778157];
         assert_eq!(points.len(), 3, "{points:?}");
-    }
-
-    #[tokio::test]
-    async fn change_of_a_single_account_is_that_accounts_change() {
-        let (pnl, _) = queried_pnl().await;
-        assert_eq!(pnl.change, PnlChange::of(&pnl.accounts[&778157]));
+        assert_eq!(pnl.change, PnlChange::of(points));
     }
 
     #[tokio::test]

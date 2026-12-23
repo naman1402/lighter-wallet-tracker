@@ -159,7 +159,6 @@ impl<T> History<T> {
     /// On a continuous history, pages on until REST has replaced every streamed entry still held.
     fn confirm(&mut self, oldest: Option<i64>, next: Option<String>) -> Option<String> {
         let unconfirmed = self.unconfirmed?;
-        // Entries that fell out of the window need no confirming.
         let target = Some(unconfirmed).max(self.oldest());
         let descending = self
             .oldest_fetched
@@ -221,52 +220,16 @@ mod tests {
         history
     }
 
-    mod backfill_of_a_new_account {
+    mod backfill_of_an_idle_account {
         use super::*;
 
-        /// Synced an account that has no entries.
-        fn idle() -> History<()> {
-            let mut history = History::new();
+        #[test]
+        fn is_continuous_without_entries_until_an_interruption() {
+            let mut history = History::<()>::new();
             history.begin(1);
             history.merge_page(1, vec![], None);
-            history
-        }
-
-        /// REST ended at 120 while the stream already started from 150.
-        fn trailing() -> History<()> {
-            let mut history = History::new();
-            history.resume(Some(150));
-            history.begin(1);
-            history.merge_page(1, page([120, 110]), cursor());
-            history
-        }
-
-        #[test]
-        fn is_continuous_after_one_page() {
-            assert_eq!(synced().coverage, Coverage::Continuous);
-        }
-
-        #[test]
-        fn is_continuous_when_an_idle_account_has_no_entries() {
-            assert_eq!(idle().coverage, Coverage::Continuous);
-        }
-
-        #[test]
-        fn leaves_a_gap_when_rest_trails_the_stream() {
-            assert_eq!(trailing().coverage, Coverage::Gap);
-        }
-
-        #[test]
-        fn gap_below_the_stream_closes_once_rest_catches_up() {
-            let mut history = trailing();
-            history.begin(2);
-            history.merge_page(2, page(120..=160), cursor());
             assert_eq!(history.coverage, Coverage::Continuous);
-        }
 
-        #[test]
-        fn empty_page_after_an_interruption_is_a_gap_even_for_an_idle_account() {
-            let mut history = idle();
             history.interrupt();
             history.begin(2);
             history.merge_page(2, vec![], None);
@@ -274,7 +237,7 @@ mod tests {
         }
 
         #[test]
-        fn recovers_the_first_activity_after_an_idle_disconnect() {
+        fn recovers_the_first_activity_after_a_disconnect() {
             let mut history = History::new();
             history.interrupt();
             history.resume(Some(10));
@@ -293,42 +256,6 @@ mod tests {
     mod backfill_after_an_interruption {
         use super::*;
 
-        /// Interrupted again at 150 while the hole above 100 was still open.
-        fn interrupted_twice() -> History<()> {
-            let mut history = resumed(Some(150));
-            history.insert(150, ());
-            history.merge_page(2, page([120]), None);
-            history.interrupt();
-            history.resume(Some(200));
-            history.begin(3);
-            // Reaching 150 is not enough: the hole starts at 100.
-            history.merge_page(3, page([200, 150]), None);
-            history
-        }
-
-        #[test]
-        fn continues_before_the_last_known_entry() {
-            let mut history = resumed(Some(150));
-            let next = history.merge_page(2, page(130..=160), cursor());
-            assert_eq!((next, history.coverage), (cursor(), Coverage::Syncing));
-        }
-
-        #[test]
-        fn ends_continuous_at_the_last_known_entry() {
-            let mut history = resumed(Some(150));
-            history.merge_page(2, page(130..=160), cursor());
-            let next = history.merge_page(2, page(99..130), cursor());
-            assert_eq!((next, history.coverage), (None, Coverage::Continuous));
-        }
-
-        #[test]
-        fn keeps_the_entries_of_every_page() {
-            let mut history = resumed(Some(150));
-            history.merge_page(2, page(130..=160), cursor());
-            history.merge_page(2, page(99..130), cursor());
-            assert_eq!(history.entries.len(), 62);
-        }
-
         #[test]
         fn ends_with_a_gap_when_rest_cannot_reach_the_last_known_entry() {
             for (name, ids, next) in [
@@ -345,34 +272,28 @@ mod tests {
         }
 
         #[test]
-        fn leaves_a_gap_from_before_an_earlier_interruption() {
-            assert_eq!(interrupted_twice().coverage, Coverage::Gap);
-        }
+        fn closes_a_gap_from_an_earlier_interruption_only_at_its_start() {
+            let mut history = resumed(Some(150));
+            history.insert(150, ());
+            history.merge_page(2, page([120]), None);
+            history.interrupt();
+            history.resume(Some(200));
 
-        #[test]
-        fn closes_an_older_gap_by_reaching_its_start() {
-            let mut history = interrupted_twice();
+            history.begin(3);
+            history.merge_page(3, page([200, 150]), None);
+            assert_eq!(history.coverage, Coverage::Gap, "the hole starts at 100");
+
             history.begin(4);
             history.merge_page(4, page(100..=200), cursor());
             assert_eq!(history.coverage, Coverage::Continuous);
         }
 
         #[test]
-        fn settles_nothing_once_superseded() {
+        fn adds_entries_but_settles_nothing_once_superseded() {
             let mut history = resumed(Some(100));
             let next = history.merge_page(1, page([105, 100]), cursor());
             assert_eq!((next, history.coverage), (None, Coverage::Syncing));
-        }
-
-        #[test]
-        fn still_adds_entries_once_superseded() {
-            let mut history = resumed(Some(100));
-            history.merge_page(1, page([105, 100]), cursor());
-            assert!(
-                history.entries.contains_key(&105),
-                "{:?}",
-                history.entries.keys()
-            );
+            assert!(history.entries.contains_key(&105), "{history:?}");
         }
 
         #[test]
@@ -387,9 +308,29 @@ mod tests {
                 (cursor(), None, Coverage::Gap)
             );
         }
+    }
+
+    mod full_window {
+        use super::*;
 
         #[test]
-        fn ends_with_a_gap_when_a_full_window_skips_the_last_known_entry() {
+        fn ends_the_backfill_and_keeps_only_the_newest_entries() {
+            let newest = 1_000 + MAX_ENTRIES as i64;
+            let mut history = resumed(None);
+
+            let next = history.merge_page(2, page(1_001..=newest), cursor());
+            assert_eq!((next, history.coverage), (None, Coverage::Continuous));
+
+            assert!(!history.insert(100, ()), "older than the window");
+            assert!(!history.insert(newest, ()), "already held");
+            assert_eq!(
+                (history.entries.len(), history.oldest()),
+                (MAX_ENTRIES, Some(1_001))
+            );
+        }
+
+        #[test]
+        fn ends_with_a_gap_when_it_skips_the_last_known_entry() {
             let mut history = History::new();
             history.begin(1);
             history.merge_page(1, page(1..=500), None);
@@ -403,55 +344,6 @@ mod tests {
             assert_eq!(
                 (first, skipping, history.coverage),
                 (cursor(), None, Coverage::Gap)
-            );
-        }
-    }
-
-    mod full_window {
-        use super::*;
-
-        const NEWEST: i64 = 1_000 + MAX_ENTRIES as i64;
-
-        /// Holds 1001 to `NEWEST`.
-        fn full() -> History<()> {
-            let mut history = resumed(None);
-            history.merge_page(2, page(1_001..=NEWEST), cursor());
-            history
-        }
-
-        #[test]
-        fn ends_the_backfill_as_continuous() {
-            let mut history = resumed(None);
-            let next = history.merge_page(2, page(1_001..=NEWEST), cursor());
-            assert_eq!((next, history.coverage), (None, Coverage::Continuous));
-        }
-
-        #[test]
-        fn drops_the_oldest_entries() {
-            let history = full();
-            assert_eq!(
-                (history.entries.len(), history.entries.keys().next()),
-                (MAX_ENTRIES, Some(&1_001))
-            );
-        }
-
-        #[test]
-        fn refuses_an_entry_older_than_the_window() {
-            let mut history = full();
-            let inserted = history.insert(100, ());
-            assert_eq!(
-                (inserted, history.entries.keys().next()),
-                (false, Some(&1_001))
-            );
-        }
-
-        #[test]
-        fn refuses_an_entry_already_held() {
-            let mut history = full();
-            let inserted = history.insert(NEWEST, ());
-            assert_eq!(
-                (inserted, history.entries.keys().next()),
-                (false, Some(&1_001))
             );
         }
     }

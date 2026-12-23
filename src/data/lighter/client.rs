@@ -38,7 +38,6 @@ pub struct Client {
 impl Client {
     /// `host` is e.g. [`MAINNET_API`](super::MAINNET_API).
     pub fn new(host: &str) -> Result<Self, Error> {
-        // Lighter's CDN answers 403 to requests without a User-Agent.
         let http = reqwest::Client::builder()
             .user_agent(super::AGENT)
             .timeout(TIMEOUT)

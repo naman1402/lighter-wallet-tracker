@@ -100,7 +100,6 @@ impl Tracker {
             runs: 0,
         };
         tokio::spawn(async move {
-            // All state is dropped by the time the caller hears back.
             if let Some(done) = manager.run(received).await {
                 let _ = done.send(());
             }
@@ -141,7 +140,6 @@ impl Tracker {
 
     /// Stops tracking for every handle and waits until it has stopped.
     pub async fn shutdown(&self) {
-        // Already stopped is what the caller asked for.
         let _ = self.request(Command::Shutdown).await;
     }
 
@@ -349,7 +347,7 @@ impl Manager {
     /// since a short list does not prove an account is gone.
     fn on_accounts(&mut self, address: &str, accounts: Vec<lighter::Account>) {
         let Some(wallet) = self.wallets.get_mut(address) else {
-            return; // Unsubscribed while the request ran.
+            return;
         };
         wallet.resolved = true;
         wallet.error = None;
@@ -371,7 +369,6 @@ impl Manager {
                 wallet.omitted.push(id);
             }
         }
-        // No watchers is fine.
         let _ = wallet.updates.send(Arc::new(Update::Resync));
         for id in live {
             self.backfill(id);
