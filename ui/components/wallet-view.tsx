@@ -121,15 +121,17 @@ function Summary({ accounts }: { accounts: TrackedAccount[] }) {
 
 function Status({ link, wallet }: { link: Link; wallet: Wallet }) {
   const streaming = wallet.accounts.filter((a) => a.live && a.stats_live).length;
-  const [tone, text] =
+  const total = wallet.accounts.length + wallet.omitted.length;
+  const status =
     link === "connecting" ? ["warn", "Connecting"]
     : link === "reconnecting" ? ["warn", "Reconnecting"]
     : link === "untracked" ? ["off", "Not tracked"]
     : !wallet.resolved ? ["warn", "Finding accounts"]
-    : wallet.omitted.length > 0 ? ["warn", `${streaming} of ${wallet.accounts.length + wallet.omitted.length} accounts live`]
-    : !wallet.accounts.length ? ["off", "No accounts"]
-    : streaming < wallet.accounts.length ? ["warn", `${streaming} of ${wallet.accounts.length} accounts live`]
-    : ["live", "Live"];
+    : !total ? ["off", "No accounts"]
+    : streaming < total ? ["warn", `${streaming} of ${total} accounts live`]
+    : null;
+  if (!status) return null;
+  const [tone, text] = status;
   return <span className="status" data-tone={tone} role="status">{text}</span>;
 }
 
