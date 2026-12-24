@@ -3,6 +3,7 @@
 import { AddressForm } from "../components/address-form.tsx";
 import { Mark } from "../components/mark.tsx";
 import { useWatchlist } from "../hooks/use-watchlist.tsx";
+import { LiveFeed } from "../components/live-feed.tsx";
 import { Leaderboard } from "../components/leaderboard.tsx";
 
 export default function Home() {
@@ -21,6 +22,7 @@ export default function Home() {
           {error} Start it with <code>make run</code> in the repository root. This page reconnects by itself.
         </p>
       )}
+      <LiveFeed />
       <Leaderboard />
     </section>
   );

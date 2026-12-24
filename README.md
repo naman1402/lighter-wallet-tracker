@@ -8,6 +8,7 @@ mainnet, across its main account and subaccounts:
 - recent fills with realized PnL, and funding payments
 - trading PnL over time, from 24 hours to all time
 - live updates while a wallet is tracked
+- a live fill feed and notifications for the first 16 tracked wallets plus the open wallet
 - a leaderboard of the top wallets by PnL or volume, to pick wallets from
 
 It is read-only. It uses public Lighter data and never asks for keys or signs anything.
@@ -18,6 +19,13 @@ watchlist is whatever visitors made it, and it resets on every deploy).
 ![Home page with the leaderboard](assets/leaderboard.png)
 
 ![A tracked wallet](assets/wallet.png)
+
+Tracked wallets signal their trades as they happen: a live feed on the home page, popups in
+the corner, and new fills highlighted on the wallet page.
+
+![Live activity feed and fill popups on the home page](assets/live-feed.png)
+
+![New fills highlighted on a wallet page](assets/live-fills.png)
 
 ![Demo: picking a wallet from the leaderboard, tracking it, the PnL chart and the grouped fills](assets/demo.gif)
 
