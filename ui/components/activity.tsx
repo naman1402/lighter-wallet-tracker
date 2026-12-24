@@ -6,7 +6,7 @@ import { messageOf } from "../lib/api.ts";
 import { sign, sum } from "../lib/decimal.ts";
 import { dateTime, derivedPrice, fineUsd, multiple, quantity, rate, signedPercent, usd } from "../lib/format.ts";
 import type { Coverage, Fill, Payment, Position, TrackedAccount } from "../lib/types.ts";
-import { realizedOf, worstCoverage } from "../lib/wallet.ts";
+import { directionOf, fillKey, groupFills, realizedOf, summaryOf, worstCoverage } from "../lib/wallet.ts";
 import { accountName } from "./holdings.tsx";
 import { Select, Signed } from "./ui.tsx";
 
@@ -30,6 +30,7 @@ export function Activity({ preview, accounts, all, fills, funding }: Props) {
   const [market, setMarket] = useState("");
   const [side, setSide] = useState("");
   const [kind, setKind] = useState("");
+  const [grouped, setGrouped] = useState(true);
 
   const ids = new Set(accounts.map((a) => a.account.account_index));
   const names = new Map(all.map((a) => [a.account.account_index, accountName(a)]));
@@ -76,7 +77,10 @@ export function Activity({ preview, accounts, all, fills, funding }: Props) {
         </div>
         <div className="filters">
           {tab === "fills" && (
-            <Select label="Market type" value={kind} onChange={setKind} options={[["", "Perp and spot"], ["perps", "Perp"], ["spot", "Spot"]]} />
+            <>
+              <label><input type="checkbox" checked={grouped} onChange={(e) => setGrouped(e.target.checked)} /> Group by order</label>
+              <Select label="Market type" value={kind} onChange={setKind} options={[["", "Perp and spot"], ["perps", "Perp"], ["spot", "Spot"]]} />
+            </>
           )}
           <Select
             label="Side"
@@ -98,6 +102,7 @@ export function Activity({ preview, accounts, all, fills, funding }: Props) {
         <Fills
           names={shownNames}
           recent={fills}
+          grouped={grouped}
           coverage={fillCoverage}
           rows={ownFills.filter((f) => isMarket(f.trade.market_symbol) && (!side || f.side === side) && (!kind || f.trade.market_kind === kind))}
         />
@@ -163,7 +168,8 @@ function Positions({ rows, held, names }: { rows: { account: number; position: P
 
 const KINDS = { trade: null, liquidation: "Liquidation", deleverage: "Deleveraged", "market-settlement": "Settlement", other: "Other" };
 
-function Fills({ rows, recent, coverage, names }: { rows: Fill[]; recent: RecentFills; coverage: Coverage; names: Names }) {
+function Fills(props: { rows: Fill[]; recent: RecentFills; grouped: boolean; coverage: Coverage; names: Names }) {
+  const { rows, recent, coverage, names } = props;
   const realized = realizedOf(rows);
   return (
     <>
@@ -180,28 +186,39 @@ function Fills({ rows, recent, coverage, names }: { rows: Fill[]; recent: Recent
       <Rows recent={recent} coverage={coverage} count={rows.length} noun="fills">
         <thead>
           <tr>
-            <th>Market</th><th className="text">Side</th><th className="text">Action</th><th>Size</th><th>Price</th><th>Value</th><th>Realized PnL</th>
+            <th>Market</th><th className="text">Direction</th><th>Size</th><th>Price</th><th>Value</th><th>Realized PnL</th>
             <th>Role</th>{names && <th>Account</th>}<th>Time</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ trade, side, action, realized_pnl, account_index }) => (
-            <tr key={`${trade.trade_id}-${account_index}-${side}`}>
-              <td>{trade.market_symbol}</td>
-              <td className="text"><Side side={side} /></td>
-              <td className="text">
-                <span className="action">{action ?? (trade.market_kind === "spot" ? "Spot" : "–")}</span>
-                {KINDS[trade.type] && <em>{KINDS[trade.type]}</em>}
-              </td>
-              <td>{quantity(trade.size)}</td>
-              <td>{quantity(trade.price)}</td>
-              <td title={trade.usd_amount}>{usd(trade.usd_amount)}</td>
-              <td>{realized_pnl === null ? <span className="pending" title="Lighter has not reported it yet">Pending</span> : <Signed value={realized_pnl} />}</td>
-              <td>{trade.is_maker_ask === (side === "sell") ? "Maker" : "Taker"}</td>
-              {names && <td>{names.get(account_index)}</td>}
-              <td><time dateTime={new Date(trade.timestamp).toISOString()}>{dateTime(trade.timestamp)}</time></td>
-            </tr>
-          ))}
+          {(props.grouped ? groupFills(rows) : rows.map((fill) => [fill])).map((fills) => {
+            const newest = fills[0]!;
+            const { trade, side, account_index } = newest;
+            const { size, price, value, role, confirmed, pending } = summaryOf(fills);
+            const onePrice = fills.every((f) => f.trade.price === trade.price);
+            return (
+              <tr key={fillKey(newest)}>
+                <td>{trade.market_symbol} <small>{trade.market_kind === "spot" ? "Spot" : "Perp"}</small></td>
+                <td className="text">
+                  <Side side={side} label={directionOf(newest)} />
+                  {KINDS[trade.type] && <em>{KINDS[trade.type]}</em>}{" "}
+                  {fills.length > 1 && <small title={`${fills.length} fills of one order`}>×{fills.length}</small>}
+                </td>
+                <td>{quantity(size)}</td>
+                <td title={onePrice ? undefined : `Average price ${quantity(String(price))}`}>{onePrice ? quantity(trade.price) : derivedPrice(price)}</td>
+                <td title={value}>{usd(value)}</td>
+                <td>
+                  {confirmed !== null && <Signed value={confirmed} />}{" "}
+                  {pending > 0 && (
+                    <span className="pending" title="Lighter has not reported it yet">{confirmed === null ? "Pending" : `${pending} pending`}</span>
+                  )}
+                </td>
+                <td>{role}</td>
+                {names && <td>{names.get(account_index)}</td>}
+                <td><time dateTime={new Date(trade.timestamp).toISOString()}>{dateTime(trade.timestamp)}</time></td>
+              </tr>
+            );
+          })}
         </tbody>
       </Rows>
       {recent.hasOlder ? <LoadOlder load={recent.loadOlder} /> : !!recent.rows?.length && (
@@ -296,6 +313,6 @@ function Rows(props: { recent: Recent<unknown>; coverage: Coverage; count: numbe
   );
 }
 
-function Side({ side }: { side: string }) {
-  return <span className={side === "buy" || side === "long" ? "side up" : side === "other" ? "side" : "side down"}>{side}</span>;
+function Side({ side, label = side }: { side: string; label?: string }) {
+  return <span className={side === "buy" || side === "long" ? "side up" : side === "other" ? "side" : "side down"}>{label}</span>;
 }

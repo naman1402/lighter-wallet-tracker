@@ -130,6 +130,50 @@ export function realizedOf(fills: Fill[]): { confirmed: string | null; pending: 
   return { confirmed: known.length ? sum(known) : null, pending: fills.length - known.length };
 }
 
+const DIRECTIONS: Record<NonNullable<Fill["action"]>, readonly [buy: string, sell: string]> = {
+  open: ["Open Long", "Open Short"],
+  increase: ["Increase Long", "Increase Short"],
+  reduce: ["Reduce Short", "Reduce Long"],
+  close: ["Close Short", "Close Long"],
+  flip: ["Flip to Long", "Flip to Short"],
+};
+
+/** What a fill did to the position. Spot fills and unknown actions are a plain buy or sell. */
+export function directionOf({ side, action }: Fill): string {
+  const [buy, sell] = (action && DIRECTIONS[action]) ?? ["Buy", "Sell"];
+  return side === "buy" ? buy : sell;
+}
+
+/** Puts the fills of one order that did the same thing together, at the place of the first. */
+export function groupFills(fills: Fill[]): Fill[][] {
+  // A plain loop: `Map.groupBy` is missing in browsers Next still supports.
+  const groups = new Map<string, Fill[]>();
+  for (const fill of fills) {
+    const { account_index, side, trade } = fill;
+    const order = side === "buy" ? trade.bid_id : trade.ask_id;
+    // Fills without an order ID have nothing in common.
+    const key = order === "0" ? fillKey(fill) : [account_index, order, trade.market_id, trade.type, directionOf(fill)].join(":");
+    const group = groups.get(key);
+    if (group) group.push(fill);
+    else groups.set(key, [fill]);
+  }
+  return [...groups.values()];
+}
+
+/** The figures of one row that stands for these fills. `price` is their average. */
+export function summaryOf(fills: Fill[]) {
+  const size = sum(fills.map((f) => f.trade.size));
+  const value = sum(fills.map((f) => f.trade.usd_amount));
+  const makers = fills.filter((f) => f.trade.is_maker_ask === (f.side === "sell")).length;
+  return {
+    size,
+    value,
+    price: Number(value) / Number(size),
+    role: makers === fills.length ? "Maker" : makers ? "Mixed" : "Taker",
+    ...realizedOf(fills),
+  };
+}
+
 /** The least trustworthy history among the accounts. */
 export function worstCoverage(coverages: Coverage[]): Coverage {
   return (["gap", "syncing"] as const).find((c) => coverages.includes(c)) ?? "continuous";

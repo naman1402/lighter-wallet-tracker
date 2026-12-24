@@ -96,3 +96,13 @@ subaccounts. Never sign transactions, submit orders or request private keys.
 - Opening an untracked address uses GET /wallets/{address}/preview for one
   portfolio snapshot. Only Track starts a subscription. Keep previewing and
   loading the leaderboard free of changes to the shared watchlist.
+
+## Deployment
+
+- Railway runs two services from this repository: `backend` from `Dockerfile`
+  and `ui` from `ui/Dockerfile`, both built from the repository root. Only
+  `ui` has a public domain. It reaches the backend on Railway's private
+  network through `TRACKER_URL`, which `next build` bakes in.
+- The deployed app has no authentication, and each deploy clears the watchlist.
+- `.github/workflows/ci.yml` runs the Rust checks and `make ui-test` on pull
+  requests and on `main`. Keep it offline: `make e2e` stays a manual check.
