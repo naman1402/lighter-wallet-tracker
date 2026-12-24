@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { AccountDelta, Asset, Fill, Position, TrackedAccount, Wallet } from "../lib/types.ts";
+import { applyFrame, assetsOf, marketsOf, realizedOf, totalsOf, worstCoverage } from "../lib/wallet.ts";
+
+const position = (market_id: number, sign: number, size: string, value: string): Position => ({
+  market_id,
+  symbol: `M${market_id}`,
+  sign,
+  position: size,
+  avg_entry_price: "1",
+  position_value: value,
+  unrealized_pnl: "0.1",
+  liquidation_price: "0",
+  initial_margin_fraction: "5.00",
+  margin_mode: 0,
+});
+
+const asset = (asset_id: number, balance: string): Asset => ({
+  asset_id,
+  symbol: `A${asset_id}`,
+  balance,
+  locked_balance: "0.00",
+  margin_balance: "0",
+});
+
+const tracked = (account_index: number, positions: Position[], assets: Asset[] = []): TrackedAccount => ({
+  account: {
+    account_index,
+    account_type: 0,
+    account_trading_mode: 0,
+    collateral: "10",
+    available_balance: "5",
+    total_asset_value: "20.1",
+    cross_asset_value: "20",
+    positions,
+    assets,
+  },
+  stats: null,
+  live: true,
+  stats_live: true,
+  trades: "continuous",
+  funding: "continuous",
+});
+
+const wallet = (...accounts: TrackedAccount[]): Wallet => ({ address: "0x", resolved: true, error: null, omitted: [], accounts });
+
+const delta = (account: number, change: Partial<AccountDelta>) => ({
+  type: "account" as const,
+  data: { account, assets: null, positions: {}, trades: {}, funding_histories: {}, ...change },
+});
+
+test("a delta updates, adds and closes positions of its account only", () => {
+  const before = wallet(tracked(1, [position(7, 1, "2", "20"), position(8, 1, "1", "5")]), tracked(2, [position(7, -1, "1", "10")]));
+  const positions = { 7: position(7, 1, "0.000", "0"), 8: position(8, 1, "3", "15"), 9: position(9, -1, "1", "4") };
+
+  const after = applyFrame(before, delta(1, { positions }))!;
+
+  assert.deepEqual(after.accounts[0]!.account.positions.map((p) => [p.market_id, p.position]), [[8, "3"], [9, "1"]]);
+  assert.equal(after.accounts[1], before.accounts[1]);
+});
+
+test("null assets mean unchanged, and an emptied balance disappears", () => {
+  const before = wallet(tracked(1, [], [asset(3, "5")]));
+  assert.equal(applyFrame(before, delta(1, {}))!.accounts[0]!.account.assets.length, 1);
+  assert.equal(applyFrame(before, delta(1, { assets: { 3: asset(3, "0.00") } }))!.accounts[0]!.account.assets.length, 0);
+});
+
+test("stats without cross figures keep the held collateral", () => {
+  const stats = { cross_stats: null, portfolio_value: "33", available_balance: "4", margin_usage: "2", account_trading_mode: 1 };
+  const { account } = applyFrame(wallet(tracked(1, [])), { type: "stats", account: 1, stats })!.accounts[0]!;
+  assert.deepEqual([account.total_asset_value, account.available_balance, account.collateral], ["33", "4", "10"]);
+});
+
+test("a snapshot replaces the wallet and nothing else creates one", () => {
+  const next = wallet(tracked(2, []));
+  assert.equal(applyFrame(wallet(tracked(1, [])), { type: "snapshot", wallet: next }), next);
+  assert.equal(applyFrame(null, delta(1, {})), null);
+});
+
+test("combined figures add accounts up and net opposite positions", () => {
+  const accounts = [tracked(1, [position(7, 1, "2", "20")], [asset(3, "0.1")]), tracked(2, [position(7, -1, "1", "30.5")], [asset(3, "0.2")])];
+  const held = accounts.map((a) => a.account);
+  const { equity, long, short, net } = totalsOf(held);
+  assert.deepEqual({ equity, long, short, net }, { equity: "40.2", long: "20", short: "-30.5", net: "-10.5" });
+  assert.deepEqual(marketsOf(held), [{ symbol: "M7", net: "-10.5" }]);
+  assert.equal(assetsOf(held)[0]!.balance, "0.3");
+});
+
+test("unknown realized PnL counts as pending, never as zero", () => {
+  const fill = (realized_pnl: string | null) => ({ realized_pnl }) as Fill;
+  assert.deepEqual(realizedOf([fill("1.5"), fill(null), fill("-0.5")]), { confirmed: "1", pending: 1 });
+  assert.deepEqual(realizedOf([fill(null)]), { confirmed: null, pending: 1 });
+});
+
+test("one account with a gap marks the whole history", () => {
+  assert.equal(worstCoverage(["continuous", "gap", "syncing"]), "gap");
+  assert.equal(worstCoverage(["continuous"]), "continuous");
+});

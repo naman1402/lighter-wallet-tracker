@@ -64,3 +64,15 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   per 10 seconds, so a round over 200 wallets takes over half an hour. Direct core calls
   share the IP quota and have no global rate limiter. For tracked wallets,
   prefer merging the fills in memory to fetching the same history again.
+
+## Wallet dashboard
+
+- Run `make run` for the Rust API on 127.0.0.1:8080. From a second terminal,
+  use `make ui-dev` for development or `make ui-build && make ui-run` for a
+  production build. Open http://127.0.0.1:3100. Build and dev install the
+  packages in `ui/package-lock.json` when needed. Use Node 22.18+ and
+  run `make ui-test` for type checking and offline UI tests.
+- Keep the unauthenticated dashboard local. The watchlist belongs to the
+  Rust process. Only an explicit removal should unsubscribe a wallet.
+- A WebSocket snapshot replaces the wallet view. Refresh recent trades and
+  funding on each snapshot, and avoid fetching PnL on every stream event.
