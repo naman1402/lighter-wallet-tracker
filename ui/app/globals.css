@@ -334,7 +334,7 @@ td time { color: var(--soft); }
 }
 
 .notifications {
-  position: fixed; z-index: 5; right: var(--pad); bottom: var(--pad); width: 310px;
+  position: fixed; z-index: 5; right: var(--pad); bottom: var(--pad); width: 350px;
   display: flex; flex-direction: column-reverse; gap: 8px; pointer-events: none;
 }
 .notification {

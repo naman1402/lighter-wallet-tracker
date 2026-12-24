@@ -56,23 +56,22 @@ test("spot trades never imply a perp position", () => {
 
 const empty: Activity = { feed: [], popups: [] };
 
-test("a burst shows its newest fill and never extends its first deadline", () => {
-  const first = addActivity(empty, "a", [fill()], 0);
-  const next = addActivity(first, "a", [fill({ trade_id: 3 }), fill({ trade_id: 2 })], 4_900);
-  assert.deepEqual(next.popups.map((p) => [p.count, p.fill.trade.trade_id, p.until]), [[3, 3, 5_000]]);
-  assert.equal(addActivity(next, "a", [fill({ trade_id: 4 })], 5_000).popups[0]!.count, 1);
+test("a burst stays one popup showing its newest fill", () => {
+  const first = addActivity(empty, "a", [fill()]);
+  const next = addActivity(first, "a", [fill({ trade_id: 3 }), fill({ trade_id: 2 })]);
+  assert.deepEqual(next.popups.map((p) => [p.count, p.fill.trade.trade_id]), [[3, 3]]);
 });
 
-test("only three wallets can have a popup at once", () => {
-  const result = ["a", "b", "c", "d"].reduce((held, address, id) =>
-    addActivity(held, address, [fill({ trade_id: id })], id), empty);
-  assert.deepEqual(result.popups.map((p) => p.address), ["c", "b", "a"]);
+test("each wallet queues one popup in arrival order", () => {
+  const result = ["a", "b", "c", "d", "b"].reduce((held, address, id) =>
+    addActivity(held, address, [fill({ trade_id: id })]), empty);
+  assert.deepEqual(result.popups.map((p) => p.address), ["a", "b", "c", "d"]);
 });
 
 test("late arrivals cannot displace the newest 40 fills", () => {
   const fills = Array.from({ length: 40 }, (_, id) => fill({ trade_id: id, timestamp: id + 1 }));
-  const held = addActivity(empty, "a", fills, 0);
-  const { feed } = addActivity(held, "b", [fill({ trade_id: 42, timestamp: 0 })], 1);
+  const held = addActivity(empty, "a", fills);
+  const { feed } = addActivity(held, "b", [fill({ trade_id: 42, timestamp: 0 })]);
   assert.equal(feed.length, 40);
   assert.deepEqual([feed[0]!.fill.trade.trade_id, feed.at(-1)!.fill.trade.trade_id], [39, 0]);
 });

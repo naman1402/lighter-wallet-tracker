@@ -3,7 +3,7 @@ import type { Fill, Frame, StreamTrade, Wallet } from "./types.ts";
 import { fillKey } from "./wallet.ts";
 
 export type Entry = { address: string; fill: Fill };
-export type Popup = Entry & { count: number; until: number };
+export type Popup = Entry & { count: number };
 
 function positionAction(trade: StreamTrade, side: Fill["side"]): Fill["action"] {
   if (trade.market_kind !== "perps" || trade.is_maker_ask == null) return null;
@@ -56,23 +56,20 @@ const newest = (a: Entry, b: Entry) =>
 
 export type Activity = { feed: Entry[]; popups: Popup[] };
 
-export function addActivity(held: Activity, address: string, fills: Fill[], now: number): Activity {
+export function addActivity(held: Activity, address: string, fills: Fill[]): Activity {
   if (!fills.length) return held;
   const entries = fills.map((fill) => ({ address, fill })).sort(newest);
   const latest = entries[0]!;
-  const active = held.popups.filter((p) => p.until > now);
-  const burst = active.find((p) => p.address === address);
+  const burst = held.popups.find((p) => p.address === address);
   const popup = {
     address,
     fill: burst && newest(burst, latest) < 0 ? burst.fill : latest.fill,
     count: (burst?.count ?? 0) + entries.length,
-    // A busy wallet must still time out, even if it never stops filling.
-    until: burst?.until ?? now + 5_000,
   };
   return {
     feed: [...entries, ...held.feed].sort(newest).slice(0, 40),
-    // A fourth wallet waits for a free slot: evicting a running popup would make them all flicker.
-    popups: burst ? active.map((p) => p === burst ? popup : p) : active.length < 3 ? [popup, ...active] : active,
+    // Oldest first. Only the first few show, and the rest wait for a free slot.
+    popups: burst ? held.popups.map((p) => p === burst ? popup : p) : [...held.popups, popup],
   };
 }
 

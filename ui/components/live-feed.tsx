@@ -11,7 +11,7 @@ import { TradeLine } from "./notifications.tsx";
 
 export function LiveFeed() {
   const { wallets } = useWatchlist();
-  const feed = useFeed();
+  const { entries: feed, live } = useFeed();
   const [now, setNow] = useState(Date.now);
   const active = feed.length > 0;
   useEffect(() => {
@@ -29,13 +29,14 @@ export function LiveFeed() {
         <span>
           {wallets.length > WATCH_LIMIT && `First ${WATCH_LIMIT} of `}
           {wallets.length} {wallets.length === 1 ? "wallet" : "wallets"}
+          {live < Math.min(wallets.length, WATCH_LIMIT) && `, ${live} live`}
         </span>
       </h2>
       {active ? (
         <ul>
           {feed.map(({ address, fill }) => (
             <li key={fillKey(fill)}>
-              <Link href={`/w/${address}`} prefetch={false}>
+              <Link href={`/w/${address}?tab=fills`} prefetch={false}>
                 <span className="address" title={address}>{shortAddress(address)}</span>
                 <TradeLine fill={fill} />
                 <time dateTime={new Date(fill.trade.timestamp).toISOString()} title={dateTime(fill.trade.timestamp)}>
@@ -46,7 +47,8 @@ export function LiveFeed() {
           ))}
         </ul>
       ) : (
-        <p className="empty">{wallets.length ? "Waiting for the next fill from your tracked wallets." : "Track a wallet to see its new fills here."}</p>
+        <p className="empty">{!wallets.length ? "Track a wallet to see its new fills here."
+          : live ? "Waiting for the next fill from your tracked wallets." : "Connecting to your tracked wallets."}</p>
       )}
     </section>
   );

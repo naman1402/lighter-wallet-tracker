@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useWatchlist } from "./use-watchlist.tsx";
-import { addActivity, changedPositions, liveFills, type Activity, type Entry, type Popup } from "../lib/activity.ts";
+import { addActivity, changedPositions, liveFills, type Activity, type Entry } from "../lib/activity.ts";
 import { ApiError, messageOf, request } from "../lib/api.ts";
 import type { Fill, Frame, Wallet } from "../lib/types.ts";
 import { applyFrame } from "../lib/wallet.ts";
@@ -24,14 +24,17 @@ type Viewer = {
 
 const View = createContext<(viewer: Viewer | null) => void>(() => {});
 export const useViewer = () => useContext(View);
-const Feed = createContext<Entry[]>([]);
+/** `live` counts the watched wallets whose stream is connected. */
+const Feed = createContext<{ entries: Entry[]; live: number }>({ entries: [], live: 0 });
 export const useFeed = () => useContext(Feed);
 
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const { wallets, error } = useWatchlist();
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [{ feed, popups }, setActivity] = useState<Activity>({ feed: [], popups: [] });
-  const addresses = new Set(wallets?.slice(0, WATCH_LIMIT));
+  const [links, setLinks] = useState(new Map<string, Link>());
+  const watched = wallets?.slice(0, WATCH_LIMIT) ?? [];
+  const addresses = new Set(watched);
   if (viewer && (wallets || error)) addresses.add(viewer.address);
 
   useEffect(() => {
@@ -40,13 +43,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     setActivity(({ feed, popups }) => ({ feed: feed.filter(tracked), popups: popups.filter(tracked) }));
   }, [wallets]);
 
-  const publish = (address: string, fills: Fill[]) => {
-    const now = Date.now();
-    setActivity((held) => addActivity(held, address, fills, now));
-  };
-
-  const dismiss = (popup: Popup) => setActivity((held) => ({
-    ...held, popups: held.popups.filter((p) => p.until !== popup.until || p.address !== popup.address),
+  const publish = (address: string, fills: Fill[]) => setActivity((held) => addActivity(held, address, fills));
+  const report = (address: string, link: Link) => setLinks((held) => new Map(held).set(address, link));
+  const dismiss = (address: string) => setActivity((held) => ({
+    ...held, popups: held.popups.filter((p) => p.address !== address),
   }));
 
   return (
@@ -58,20 +58,22 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           wallets={wallets}
           viewer={viewer?.address === address ? viewer : null}
           publish={publish}
+          report={report}
         />
       ))}
-      <Feed value={feed}>{children}</Feed>
+      <Feed value={{ entries: feed, live: watched.filter((a) => links.get(a) === "live").length }}>{children}</Feed>
       <Notifications popups={popups} dismiss={dismiss} />
     </View>
   );
 }
 
 // Keep the latest wallet off React's render path. Only its open page needs the price ticks.
-function Stream({ address, wallets, viewer, publish }: {
+function Stream({ address, wallets, viewer, publish, report }: {
   address: string;
   wallets: string[] | null;
   viewer: Viewer | null;
   publish: (address: string, fills: Fill[]) => void;
+  report: (address: string, link: Link) => void;
 }) {
   const current = useRef(INITIAL);
   const seen = useRef(new Set<string>());
@@ -100,6 +102,7 @@ function Stream({ address, wallets, viewer, publish }: {
       }
       wallet = applyFrame(wallet, frame);
     }
+    if (state.link !== current.current.link) report(address, state.link);
     current.current = { ...state, wallet };
     const fills = liveFills(frames, seen.current);
     if (fills.length) publish(address, fills);

@@ -51,11 +51,19 @@ export function useWallet(address: string) {
       // in older rows too. The pages come from its memory, so this costs Lighter nothing.
       const requested = pending;
       pending = new Set();
-      let page = await request<FillPage>(`${path}/trades`, { signal });
-      const trades = [...page.trades];
-      for (let n = 1; n < pages.current && page.has_older; n++) {
-        page = await request<FillPage>(`${path}/trades?before=${fillKey(trades.at(-1)!)}`, { signal });
+      let page: FillPage;
+      const trades: Fill[] = [];
+      try {
+        page = await request<FillPage>(`${path}/trades`, { signal });
         trades.push(...page.trades);
+        for (let n = 1; n < pages.current && page.has_older; n++) {
+          page = await request<FillPage>(`${path}/trades?before=${fillKey(trades.at(-1)!)}`, { signal });
+          trades.push(...page.trades);
+        }
+      } catch (cause) {
+        // The next refresh still owes these rows their highlight.
+        for (const key of requested) pending.add(key);
+        throw cause;
       }
       if (signal.aborted) return;
       flash(trades.map(fillKey).filter((key) => requested.has(key) || pending.delete(key)));

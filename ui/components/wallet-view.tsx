@@ -89,7 +89,7 @@ export function WalletView({ address }: { address: string }) {
             <Exposure accounts={shown} />
             <Assets accounts={shown} />
           </div>
-          <Activity preview={untracked} accounts={shown} all={all} fills={fills} funding={funding} counts={counts} flashes={flashes} />
+          <Activity key={String(link === "untracked")} preview={untracked} accounts={shown} all={all} fills={fills} funding={funding} counts={counts} flashes={flashes} />
         </div>
       ) : snapshot.omitted.length ? chart : (
         <p className="blank" role="status">

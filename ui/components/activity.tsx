@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 import type { Recent, RecentFills } from "../hooks/use-wallet.ts";
 import { messageOf } from "../lib/api.ts";
 import { sign, sum } from "../lib/decimal.ts";
@@ -31,6 +32,11 @@ export function Activity({ preview, accounts, all, fills, funding, counts, flash
   const [tab, setTab] = useState<"positions" | "fills" | "funding">("positions");
   // Fills counted before this mount are not news.
   const [read, setRead] = useState(counts);
+  // The live feed and the popups link here with ?tab=fills.
+  const wanted = useSearchParams().get("tab") === "fills" && !preview;
+  useEffect(() => {
+    if (wanted) setTab("fills");
+  }, [wanted]);
   const [market, setMarket] = useState("");
   const [side, setSide] = useState("");
   const [kind, setKind] = useState("");
@@ -38,6 +44,12 @@ export function Activity({ preview, accounts, all, fills, funding, counts, flash
 
   const ids = new Set(accounts.map((a) => a.account.account_index));
   const unread = [...ids].reduce((n, id) => n + (counts.get(id) ?? 0) - (read.get(id) ?? 0), 0);
+  const shown = [...ids].join();
+  // Fills arriving while the tab is open are read, for the accounts on show.
+  useEffect(() => {
+    if (tab !== "fills") return;
+    setRead((held) => new Map([...held, ...shown.split(",").map((id) => [+id, counts.get(+id) ?? 0] as const)]));
+  }, [tab, counts, shown]);
   const names = new Map(all.map((a) => [a.account.account_index, accountName(a)]));
   // Funding rows only carry the market ID.
   const symbols = new Map([
@@ -76,7 +88,8 @@ export function Activity({ preview, accounts, all, fills, funding, counts, flash
         <div className="tabs">
           {tabs.slice(0, preview ? 1 : tabs.length).map(([id, label, count]) => (
             <button key={id} aria-pressed={tab === id} onClick={() => {
-              if (tab === "fills" || id === "fills") setRead(new Map([...read, ...[...ids].map((i) => [i, counts.get(i) ?? 0] as const)]));
+              // The badge promises new fills, so no filter may hide them.
+              if (id === "fills" && unread > 0) { setMarket(""); setKind(""); }
               setTab(id);
               setSide("");
             }}>
