@@ -20,6 +20,13 @@ watchlist is whatever visitors made it, and it resets on every deploy).
 
 ![A tracked wallet](assets/wallet.png)
 
+Tracked wallets signal their trades as they happen: a live feed on the home page, popups in
+the corner, and new fills highlighted on the wallet page.
+
+![Live activity feed and fill popups on the home page](assets/live-feed.png)
+
+![New fills highlighted on a wallet page](assets/live-fills.png)
+
 ![Demo: picking a wallet from the leaderboard, tracking it, the PnL chart and the grouped fills](assets/demo.gif)
 
 ## Run it
