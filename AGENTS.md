@@ -76,6 +76,8 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   Rust process. Only an explicit removal should unsubscribe a wallet.
 - A WebSocket snapshot replaces the wallet view. Refresh recent trades and
   funding on each snapshot, and avoid fetching PnL on every stream event.
+- Older fills page through `/trades?before=` from memory only. A refresh reads
+  every page on show again, so older rows gain realized PnL and gap repairs too.
 - GET /leaderboard serves ten Lighter wallets by PnL or volume over 24h,
   7d or 30d. Cache each ranking for five minutes and show Lighter's update time.
 - Opening an untracked address uses GET /wallets/{address}/preview for one

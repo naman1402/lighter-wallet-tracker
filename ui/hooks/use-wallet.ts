@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useWatchlist } from "./use-watchlist.tsx";
 import { ApiError, messageOf, request } from "../lib/api.ts";
-import type { Fill, Frame, Payment, Wallet } from "../lib/types.ts";
-import { applyFrame } from "../lib/wallet.ts";
+import type { Fill, FillPage, Frame, Payment, Wallet } from "../lib/types.ts";
+import { appendFills, applyFrame, fillKey } from "../lib/wallet.ts";
 
 /** Busy accounts send dozens of frames a second. */
 const FLUSH_MS = 100;
@@ -16,6 +16,8 @@ export type Link = "connecting" | "live" | "reconnecting" | "untracked";
 /** Rows of a wallet's newest fills or funding. On a failed refresh the rows held stay. */
 export type Recent<T> = { rows: T[] | null; error: string | null };
 
+export type RecentFills = Recent<Fill> & { hasOlder: boolean; loadOlder: () => Promise<void> };
+
 const NOTHING = { rows: null, error: null };
 
 /** Follows one tracked wallet until unmount. Never starts or stops tracking on the server. */
@@ -23,7 +25,10 @@ export function useWallet(address: string) {
   const { wallets } = useWatchlist();
   const [link, setLink] = useState<Link>("connecting");
   const [wallet, setWallet] = useState<Wallet | null>(null);
-  const [fills, setFills] = useState<Recent<Fill>>(NOTHING);
+  const [fills, setFills] = useState<FillPage | null>(null);
+  const [fillsError, setFillsError] = useState<string | null>(null);
+  /** Pages of fills on show: the newest, plus one per "Load older". */
+  const pages = useRef(1);
   const [funding, setFunding] = useState<Recent<Payment>>(NOTHING);
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -41,10 +46,18 @@ export function useWallet(address: string) {
 
     // Refetching beats merging streamed fills here: the tracker already joined them with the
     // REST copies, which alone carry the side, action and realized PnL.
-    const refreshFills = coalesced(signal, async () => {
-      const page = await request<{ trades: Fill[] }>(`${path}/trades`, { signal });
-      setFills({ rows: page.trades, error: null });
-    }, (error) => setFills((held) => ({ ...held, error })));
+    const loadFills = coalesced(signal, async () => {
+      // Every page on show is read again: the tracker fills in realized PnL and repairs gaps
+      // in older rows too. The pages come from its memory, so this costs Lighter nothing.
+      let page = await request<FillPage>(`${path}/trades`, { signal });
+      const trades = [...page.trades];
+      for (let n = 1; n < pages.current && page.has_older; n++) {
+        page = await request<FillPage>(`${path}/trades?before=${fillKey(trades.at(-1)!)}`, { signal });
+        trades.push(...page.trades);
+      }
+      setFills({ trades, has_older: page.has_older });
+      setFillsError(null);
+    }, setFillsError);
     const refreshFunding = coalesced(signal, async () => {
       const page = await request<{ payments: Payment[] }>(`${path}/funding`, { signal });
       setFunding({ rows: page.payments, error: null });
@@ -61,7 +74,7 @@ export function useWallet(address: string) {
       failures = 0;
       const resynced = batch.some((f) => f.type === "snapshot");
       const deltas = batch.flatMap((f) => (f.type === "account" ? f.data : []));
-      if (resynced || deltas.some((d) => Object.keys(d.trades).length)) void refreshFills();
+      if (resynced || deltas.some((d) => Object.keys(d.trades).length)) void loadFills();
       if (resynced || deltas.some((d) => Object.keys(d.funding_histories).length)) void refreshFunding();
     };
 
@@ -115,7 +128,23 @@ export function useWallet(address: string) {
     if (link === "untracked" && wallets?.includes(address)) setAttempt((n) => n + 1);
   }, [link, wallets, address]);
 
-  return { link, wallet, fills, funding, error, updatedAt };
+  const loadOlder = async () => {
+    const last = fills?.trades.at(-1);
+    if (!last) return;
+    const cursor = fillKey(last);
+    const page = await request<FillPage>(`/wallets/${address}/trades?before=${cursor}`);
+    pages.current += 1;
+    setFills((held) => appendFills(held, cursor, page));
+  };
+
+  return {
+    link,
+    wallet,
+    fills: { rows: fills?.trades ?? null, error: fillsError, hasOlder: !!fills?.has_older, loadOlder },
+    funding,
+    error,
+    updatedAt,
+  };
 }
 
 /** Runs `load` at most once per cooldown, and once more when it was asked for meanwhile. */

@@ -72,12 +72,16 @@ async fn bad_requests_are_refused_with_a_reason() {
     let malformed = call(Method::PUT, &host, "/wallets/0x1234").await;
     let no_start = call(Method::GET, &host, &format!("/wallets/{WALLET}/pnl")).await;
     let ranking = call(Method::GET, &host, "/leaderboard?sort_by=unknown").await;
+    let cursor = format!("/wallets/{WALLET}/trades?before=5:7:both");
+    let cursor = call(Method::GET, &host, &cursor).await;
 
     let reason = json!({ "error": "wallet is not subscribed" });
     assert_eq!(untracked, (StatusCode::NOT_FOUND, reason));
     assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
     assert!(no_start.1["error"].is_string(), "{no_start:?}");
     assert_eq!(ranking.0, StatusCode::BAD_REQUEST);
+    assert_eq!(cursor.0, StatusCode::BAD_REQUEST);
+    assert!(cursor.1["error"].is_string(), "{cursor:?}");
 }
 
 #[tokio::test]

@@ -1222,7 +1222,7 @@ mod core_views {
 
         let accounts = wallet.accounts.iter();
         let fills = accounts.map(|a| (a.account.account_index, a.trades.entries.values()));
-        assert_eq!(merge_trades(fills, 10).len(), 2);
+        assert_eq!(merge_trades(fills, None, 10).len(), 2);
 
         let accounts = wallet.accounts.into_iter().map(|a| a.account);
         let portfolio = Portfolio::new(accounts.collect());

@@ -205,14 +205,19 @@ pub async fn recent_trades(
     }
     Ok(merge_trades(
         fills.iter().map(|(id, trades)| (*id, trades)),
+        None,
         limit.min(MAX_RECENT_TRADES),
     ))
 }
 
 /// Merges perp and spot fills by account index, newest first and without repeats.
 /// Histories of unequal depth leave the older end of the result incomplete.
+///
+/// Rows run by falling trade ID, then account index, then side. Those three identify a row, so
+/// passing the last one held as `before` continues right after it, even inside a shared trade.
 pub fn merge_trades<'a>(
     fills: impl IntoIterator<Item = (i64, impl IntoIterator<Item = &'a Trade>)>,
+    before: Option<(i64, i64, Side)>,
     limit: usize,
 ) -> Vec<AccountTrade> {
     let mut merged = Vec::new();
@@ -231,6 +236,9 @@ pub fn merge_trades<'a>(
     }
     let key =
         |&(trade, account, side): &(&Trade, i64, Side)| (Reverse(trade.trade_id), account, side);
+    if let Some((trade_id, account, side)) = before {
+        merged.retain(|row| key(row) > (Reverse(trade_id), account, side));
+    }
     // Of two copies of a fill, the REST one with realized PnL comes first and is the one kept.
     merged.sort_by_key(|row| (key(row), row.2.reported_pnl(row.0).is_none()));
     merged.dedup_by_key(|row| key(row));
