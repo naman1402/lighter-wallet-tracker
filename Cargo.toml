@@ -36,3 +36,7 @@ path = "test/tracker.rs"
 [[test]]
 name = "api"
 path = "test/api.rs"
+
+[[test]]
+name = "e2e"
+path = "test/e2e/mainnet.rs"

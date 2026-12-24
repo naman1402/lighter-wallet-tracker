@@ -1,4 +1,4 @@
-.PHONY: build test run ui-build ui-run ui-dev ui-test
+.PHONY: build test e2e run ui-build ui-run ui-dev ui-test
 
 build:
 	cargo fmt
@@ -6,6 +6,9 @@ build:
 
 test:
 	cargo test
+
+e2e:
+	cargo test --locked --test e2e -- --ignored --nocapture
 
 run:
 	cargo run --locked
