@@ -110,3 +110,35 @@ async fn websocket_opens_with_a_snapshot_and_refuses_an_untracked_wallet() {
         (&json!("snapshot"), &json!(WALLET))
     );
 }
+
+#[tokio::test]
+async fn rankings_share_a_cache_and_open_wallets_without_tracking() {
+    let board = r#"{"code":200,"updated_at":123,"entries":[{"rank":1,"l1_address":"0xabcdefabcdefabcdefabcdefabcdefabcdefabcd","pnl":-0.1234567890123456789,"volume":42,"account_value":50}]}"#;
+    let (host, upstream) = start(vec![board, ACCOUNTS]).await;
+    let path = "/leaderboard?sort_by=volume&time_window=7d";
+    let (a, b) = tokio::join!(
+        call(Method::GET, &host, path),
+        call(Method::GET, &host, path)
+    );
+    assert_eq!(a, b);
+    assert_eq!(a.1["entries"][0]["pnl"], "-0.1234567890123456789");
+    let preview = call(Method::GET, &host, &format!("/wallets/{WALLET}/preview")).await;
+    assert_eq!(preview.1["accounts"][0]["account"]["account_index"], 7);
+    assert_eq!(
+        call(Method::GET, &host, "/wallets").await.1["wallets"],
+        json!([])
+    );
+    let request = &upstream.await.unwrap()[0];
+    assert!(request.contains("sort_by=volume") && request.contains("time_window=7d"));
+}
+
+#[tokio::test]
+async fn unsupported_rankings_are_rejected_before_fetching() {
+    let (host, _) = start(vec![]).await;
+    assert_eq!(
+        call(Method::GET, &host, "/leaderboard?sort_by=unknown")
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}

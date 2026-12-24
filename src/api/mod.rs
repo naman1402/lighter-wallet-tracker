@@ -1,8 +1,10 @@
-//! HTTP and WebSocket API over the tracker. Serves tracked wallets only, so subscribe first.
+//! HTTP and WebSocket API over the tracker. Rankings and previews work without a subscription.
 //!
 //! | Route | Answer |
 //! |---|---|
 //! | `GET /health` | `ok` |
+//! | `GET /leaderboard?sort_by=pnl&time_window=24h` | top ten by pnl or volume over 24h, 7d or 30d |
+//! | `GET /wallets/{address}/preview` | one portfolio snapshot without starting tracking |
 //! | `GET /wallets` | tracked addresses |
 //! | `PUT /wallets/{address}` | starts tracking: 201, or 200 if already tracked |
 //! | `DELETE /wallets/{address}` | stops tracking: 204 |

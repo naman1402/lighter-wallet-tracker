@@ -258,3 +258,28 @@ td time { color: var(--soft); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+.discover { max-width: 860px; align-content: start; gap: 12px; padding-top: clamp(24px, 6vh, 72px); }
+.discover > p, .discover .address-form { max-width: 600px; }
+.board { width: 100%; margin-top: 20px; border-block: 1px solid var(--rule); color: var(--ink); }
+.board .toolbar { padding-inline: 8px; }
+.board .tabs { margin: 0; }
+.board .tabs button[aria-pressed="true"] { color: var(--flame); background: var(--raised); }
+.board :is(th,td):nth-child(2) { text-align: left; }
+.board :is(th,td):first-child { width: 42px; color: var(--faint); }
+.board td { padding-block: 10px; }
+.board tr:hover td { background: var(--panel); }
+.board a:hover { color: var(--flame); }
+.board .link { font-family: "Spline Sans Variable", system-ui, sans-serif; text-decoration: none; }
+.board .link:hover { text-decoration: underline; }
+.board .foot { padding-top: 14px; }
+.board .blank { max-width: none; overflow-wrap: anywhere; }
+.preview-label { margin-left: auto; color: var(--soft); }
+.preview-info { padding: 16px var(--pad); color: var(--soft); }
+@media (max-width: 640px) {
+  .board .toolbar { padding-inline: 0; }
+  .board .tabs button { padding-inline: 6px; }
+  .board :is(td,th) { padding-inline: 5px; font-size: 11px; }
+  .board :is(td,th):first-child { width: auto; }
+  .board :is(td,th):last-child { position: sticky; right: 0; background: var(--ground); }
+}

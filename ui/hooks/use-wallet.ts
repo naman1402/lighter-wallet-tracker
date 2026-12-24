@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useWatchlist } from "./use-watchlist.tsx";
 import { ApiError, messageOf, request } from "../lib/api.ts";
 import type { Fill, Frame, Payment, Wallet } from "../lib/types.ts";
 import { applyFrame } from "../lib/wallet.ts";
@@ -19,6 +20,8 @@ const NOTHING = { rows: null, error: null };
 
 /** Follows one tracked wallet until unmount. Never starts or stops tracking on the server. */
 export function useWallet(address: string) {
+  const { wallets } = useWatchlist();
+  const listed = wallets?.includes(address);
   const [link, setLink] = useState<Link>("connecting");
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [fills, setFills] = useState<Recent<Fill>>(NOTHING);
@@ -103,6 +106,11 @@ export function useWallet(address: string) {
       socket?.close();
     };
   }, [address, attempt]);
+
+  // The same address may be tracked in the sidebar or another tab while previewing.
+  useEffect(() => {
+    if (link === "untracked" && listed) setAttempt((n) => n + 1);
+  }, [link, listed]);
 
   const reconnect = useCallback(() => {
     setLink("connecting");

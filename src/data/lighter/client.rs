@@ -4,8 +4,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::Error;
 use super::types::{Account, Page, PnlPoint, PositionFunding, ResultCode, Trade};
+use super::{Error, Leaderboard, LeaderboardQuery};
 
 /// Largest page Lighter serves for trades and funding.
 const LIMIT: &str = "100";
@@ -135,6 +135,22 @@ impl Client {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Page<T>, Error> {
+        let mut page: Page<T> = self.request(path, &query).await?;
+        page.next_cursor = page.next_cursor.filter(|cursor| !cursor.is_empty());
+        Ok(page)
+    }
+
+    /// Top ten wallets by the chosen metric. No subscription is created.
+    pub async fn pnl_leaderboard(&self, query: LeaderboardQuery) -> Result<Leaderboard, Error> {
+        self.request("pnlLeaderboard?limit=10&sort_dir=desc", &query)
+            .await
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &impl serde::Serialize,
+    ) -> Result<T, Error> {
         let response = self
             .http
             .get(format!("{}{path}", self.base))
@@ -159,8 +175,6 @@ impl Client {
                 message: result.message,
             });
         }
-        let mut page: Page<T> = serde_json::from_slice(&body)?;
-        page.next_cursor = page.next_cursor.filter(|cursor| !cursor.is_empty());
-        Ok(page)
+        Ok(serde_json::from_slice(&body)?)
     }
 }

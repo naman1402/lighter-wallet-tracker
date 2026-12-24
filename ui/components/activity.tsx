@@ -16,6 +16,7 @@ const COVERAGE: Record<Coverage, string> = {
 };
 
 type Props = {
+  preview: boolean;
   /** The accounts on show. */
   accounts: TrackedAccount[];
   all: TrackedAccount[];
@@ -23,7 +24,7 @@ type Props = {
   funding: Recent<Payment>;
 };
 
-export function Activity({ accounts, all, fills, funding }: Props) {
+export function Activity({ preview, accounts, all, fills, funding }: Props) {
   const [tab, setTab] = useState<"positions" | "fills" | "funding">("positions");
   const [market, setMarket] = useState("");
   const [side, setSide] = useState("");
@@ -66,7 +67,7 @@ export function Activity({ accounts, all, fills, funding }: Props) {
     <section className="activity">
       <div className="toolbar">
         <div className="tabs">
-          {tabs.map(([id, label, count]) => (
+          {tabs.slice(0, preview ? 1 : tabs.length).map(([id, label, count]) => (
             <button key={id} aria-pressed={tab === id} onClick={() => { setTab(id); setSide(""); }}>
               {label} <span>{count}</span>
             </button>

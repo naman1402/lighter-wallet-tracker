@@ -11,6 +11,7 @@ export const accountName = ({ account }: TrackedAccount) =>
 
 /** Lists the accounts and picks the one everything else shows. */
 export function Accounts(props: {
+  preview: boolean;
   accounts: TrackedAccount[];
   selected: number | null;
   onSelect: (account: number | null) => void;
@@ -39,10 +40,10 @@ export function Accounts(props: {
         {rows.map((row) => {
           const content = (
             <>
-              <span className="dot" data-tone={row.live ? "live" : "warn"} />
+              {props.preview ? <span /> : <span className="dot" data-tone={row.live ? "live" : "warn"} />}
               <span>
                 {row.name}
-                <small>{[!row.live && "last known", row.unified && "unified margin"].filter(Boolean).join(", ")}</small>
+                <small>{[!props.preview && !row.live && "last known", row.unified && "unified margin"].filter(Boolean).join(", ")}</small>
               </span>
               <span className="num">
                 {usd(row.totals.equity)}

@@ -12,11 +12,42 @@ use super::app::App;
 use super::errors::ApiError;
 use super::types::{AccountFunding, FundingView, LimitQuery, PnlQuery, TradesView, WalletView};
 use crate::core::{FillPnl, MAX_RECENT_TRADES, WalletPnl, merge_trades, wallet_pnl};
-use crate::data::lighter::Resolution;
+use crate::data::lighter::{Leaderboard, LeaderboardQuery, Resolution};
 use crate::tracker::{Coverage, Error, TrackedAccount, Wallet};
 
 pub(super) async fn health() -> &'static str {
     "ok"
+}
+
+pub(super) async fn leaderboard(
+    State(app): State<App>,
+    query: Result<Query<LeaderboardQuery>, QueryRejection>,
+) -> Result<Json<Leaderboard>, ApiError> {
+    let Query(query) = query?;
+    Ok(Json(app.leaderboard(query).await?))
+}
+
+/// One REST snapshot. No tracker slot, streamed history or background work.
+pub(super) async fn preview(
+    State(app): State<App>,
+    Path(address): Path<String>,
+) -> Result<Json<WalletView>, ApiError> {
+    let address = crate::core::normalize_address(&address).ok_or(Error::InvalidAddress)?;
+    let accounts = crate::core::trading_accounts(&app.client, &address)
+        .await?
+        .into_iter()
+        .map(|a| TrackedAccount::new(address.clone(), a))
+        .collect();
+    Ok(Json(
+        Wallet {
+            address,
+            accounts,
+            resolved: true,
+            error: None,
+            omitted: vec![],
+        }
+        .into(),
+    ))
 }
 
 pub(super) async fn list(State(app): State<App>) -> Result<Json<Value>, ApiError> {

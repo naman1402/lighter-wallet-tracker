@@ -24,7 +24,7 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   optional first argument. No environment variables.
 - `api/` is a thin axum layer with no state or business logic of its own:
   `app` (shared state, serve), `route`, `handler`, `ws`, `errors`, `types`.
-  It serves tracked wallets only and has no authentication. Wallet, trade and funding
+  It has no authentication. Tracked wallet, trade and funding
   answers come from tracker memory. PnL costs one unpaced Lighter request
   per account. The WebSocket sends a snapshot again after a resync or lag.
   Keep its tests few: one per route family, over real sockets.
@@ -76,3 +76,8 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   Rust process. Only an explicit removal should unsubscribe a wallet.
 - A WebSocket snapshot replaces the wallet view. Refresh recent trades and
   funding on each snapshot, and avoid fetching PnL on every stream event.
+- GET /leaderboard serves ten Lighter wallets by PnL or volume over 24h,
+  7d or 30d. Cache each ranking for five minutes and show Lighter's update time.
+- Opening an untracked address uses GET /wallets/{address}/preview for one
+  portfolio snapshot. Only Track starts a subscription. Keep previewing and
+  loading the leaderboard free of changes to the shared watchlist.
