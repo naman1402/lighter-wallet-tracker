@@ -6,7 +6,8 @@ mainnet, across its main account and subaccounts:
 
 - open perp positions, spot balances, equity and exposure
 - recent fills with realized PnL, and funding payments
-- trading PnL over time, from 24 hours to all time
+- trading PnL over time, from 24 hours to all time, reloaded every minute per account,
+  with a live estimate in between for wallets that are actively trading
 - live updates while a wallet is tracked
 - a live fill feed and notifications for the first 16 tracked wallets plus the open wallet
 - a leaderboard of the top wallets by PnL or volume, to pick wallets from

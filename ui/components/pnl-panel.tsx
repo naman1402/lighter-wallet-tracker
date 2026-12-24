@@ -1,10 +1,10 @@
 "use client";
 
-import { memo, useState } from "react";
+import { useState } from "react";
 import { usePnl } from "../hooks/use-pnl.ts";
-import { sum } from "../lib/decimal.ts";
+import { sign, sum } from "../lib/decimal.ts";
 import { clock, compactUsd, utcDate } from "../lib/format.ts";
-import { pnlChange, pnlSeries, RANGES, type Range } from "../lib/pnl.ts";
+import { addChange, liveChange, pnlChange, pnlSeries, RANGES, type Live, type Range } from "../lib/pnl.ts";
 import { PnlChart } from "./pnl-chart.tsx";
 import { Signed } from "./ui.tsx";
 
@@ -13,18 +13,32 @@ const MAX_AUTOMATIC_REQUESTS = 10;
 
 export type Metric = "total" | "perp" | "spot";
 
-export const PnlPanel = memo(function PnlPanel({ address, account, requests, scope }: { scope: string; address: string; account: number | null; requests: number }) {
+type Props = { scope: string; address: string; account: number | null; requests: number; tracked: boolean; live: Live };
+
+export function PnlPanel({ address, account, requests, scope, tracked, live }: Props) {
   const [range, setRange] = useState<Range>("30D");
   const [metric, setMetric] = useState<Metric>("total");
   const [approved, setApproved] = useState<Range | null>(null);
-  const enabled = requests <= MAX_AUTOMATIC_REQUESTS || approved === range;
-  const { shown, loading, cooling, refresh, error } = usePnl(address, scope, range, enabled);
+  const automatic = requests <= MAX_AUTOMATIC_REQUESTS;
+  const enabled = automatic || approved === range;
+  // One Lighter request a minute on average, however many accounts the wallet has.
+  const every = automatic && tracked ? requests * 60_000 : null;
+  const { shown, loading, cooling, refresh, error } = usePnl(address, scope, range, enabled && tracked, every, live);
 
   // While another range loads, the previous one stays on screen, dimmed.
   const current = shown?.range === range;
   const drawn = enabled && shown && (current || (loading && !error)) ? shown : null;
-  const change = drawn && pnlChange(drawn.pnl, account);
+  // The stream moves the last point between loads. Without a load to correct it there is no estimate.
+  const loaded = drawn && pnlChange(drawn.pnl, account);
+  const moved = loaded && every && drawn.base ? liveChange(drawn.base, drawn.at, live, account) : null;
+  const estimated = !!moved && sign(moved.perp) !== 0;
+  const change = loaded && moved ? addChange(loaded, moved) : loaded;
   const series = drawn ? pnlSeries(drawn.pnl, account) : [];
+  const last = series.at(-1);
+  if (last && moved) {
+    const now = addChange(last, moved);
+    series[series.length - 1] = { ...last, ...now, total: sum([now.perp, now.spot]) };
+  }
   const values = change && { total: sum([change.perp, change.spot]), perp: change.perp, spot: change.spot };
   const start = series[0]?.timestamp;
   const days = drawn && RANGES[drawn.range].days;
@@ -32,7 +46,7 @@ export const PnlPanel = memo(function PnlPanel({ address, account, requests, sco
   return (
     <section className="pnl" aria-busy={enabled && loading}>
       <div className="toolbar">
-        <h2 title="Change in cumulative trading PnL. Excludes transfers, staking, pools and binary options.">Trading PnL</h2>
+        <h2 title="Change in cumulative trading PnL, as Lighter reports it. Excludes transfers, staking, pools and binary options.">Trading PnL</h2>
         <div className="tabs">
           {(Object.keys(RANGES) as Range[]).map((name) => (
             <button key={name} aria-pressed={range === name} onClick={() => setRange(name)}>{name}</button>
@@ -42,7 +56,7 @@ export const PnlPanel = memo(function PnlPanel({ address, account, requests, sco
       <div className="figures" data-dim={!current}>
         {(["total", "perp", "spot"] as const).map((name) => (
           <button key={name} aria-pressed={metric === name} onClick={() => setMetric(name)}>
-            <span>{name}</span>
+            <span>{estimated && name !== "spot" && "≈ "}{name}</span>
             <strong>{values ? <Signed value={values[name]} /> : "–"}</strong>
           </button>
         ))}
@@ -78,7 +92,11 @@ export const PnlPanel = memo(function PnlPanel({ address, account, requests, sco
             {error && `Refresh failed: ${error}`}
           </span>
           <span>
-            As of {clock(drawn.at)}{" "}
+            {estimated ? (
+              <span title="Lighter's own figures are from that time. Since then perp PnL follows the live portfolio value, which a deposit or withdrawal also moves, and volume adds the streamed fills. Spot PnL is not estimated. The next load corrects it.">
+                ≈ Perp and total estimated since {clock(drawn.at)}, may include transfers
+              </span>
+            ) : `As of ${clock(drawn.at)}`}{" "}
             <button className="link" disabled={loading || cooling} title={cooling ? "Available a minute after the last load" : undefined} onClick={refresh}>
               Refresh
             </button>
@@ -87,4 +105,4 @@ export const PnlPanel = memo(function PnlPanel({ address, account, requests, sco
       )}
     </section>
   );
-});
+}

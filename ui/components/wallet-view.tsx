@@ -15,7 +15,7 @@ import { TrackButton } from "./address-form.tsx";
 import { Signed } from "./ui.tsx";
 
 export function WalletView({ address }: { address: string }) {
-  const { link, wallet, fills, funding, counts, flashes, error, updatedAt } = useWallet(address);
+  const { link, wallet, fills, funding, counts, changed, resyncs, volumes, flashes, error, updatedAt } = useWallet(address);
   const [selected, setSelected] = useState<number | null>(null);
   const [preview, setPreview] = useState<Wallet | null>(null);
   const [previewError, setPreviewError] = useState("");
@@ -50,7 +50,8 @@ export function WalletView({ address }: { address: string }) {
   const index = account?.account.account_index ?? null;
   const ids = [...all.map((a) => a.account.account_index), ...snapshot.omitted].sort((a, b) => a - b);
   const scope = ids.join(",");
-  const chart = <PnlPanel key={scope} scope={scope} address={address} account={index} requests={ids.length} />;
+  const live = { equity: new Map(all.map((a) => [a.account.account_index, a.account.total_asset_value])), changed, resyncs, ...volumes };
+  const chart = <PnlPanel key={scope} scope={scope} address={address} account={index} requests={ids.length} tracked={link !== "untracked"} live={live} />;
 
   return (
     <>
