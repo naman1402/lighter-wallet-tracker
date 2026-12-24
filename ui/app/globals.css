@@ -1,21 +1,23 @@
 :root {
   color-scheme: dark;
-  --ground: #0b0c0f;
-  --raised: #14161b;
-  --hover: #1a1d24;
-  --rule: #20232b;
-  --ink: #eceef2;
-  --soft: #a3a9b6;
-  --faint: #9097a6;
+  --ground: #0b0e11;
+  --panel: #101419;
+  --raised: #191e24;
+  --hover: #242b34;
+  --rule: #252b31;
+  --axis: #495463;
+  --ink: #edf1f5;
+  --soft: #b4bdc8;
+  --faint: #96a2b0;
   /* The flame: focus, selection and the live state. */
-  --flame: #7f9cff;
-  --warn: #e0a94a;
-  /* Marks. The pair stays distinct under colour blindness. */
-  --gain: #1fb5a0;
-  --loss: #e5484d;
+  --flame: #91b3fa;
+  --warn: #e9b765;
+  /* Chart lines and exposure bars. */
+  --gain: #2ac48b;
+  --loss: #ee6174;
   /* The same hues, stepped up for text. */
-  --gain-ink: #3fcdb8;
-  --loss-ink: #f4777a;
+  --gain-ink: #48d99b;
+  --loss-ink: #ff7987;
   --mono: "Spline Sans Mono Variable", ui-monospace, monospace;
   --pad: 20px;
 }
@@ -62,16 +64,16 @@ button:disabled { cursor: default; }
 
 /* Sidebar */
 
-.sidebar { display: flex; flex-direction: column; gap: 20px; padding: 18px 14px; border-right: 1px solid var(--rule); }
+.sidebar { background: var(--panel); display: flex; flex-direction: column; gap: 20px; padding: 18px 14px; border-right: 1px solid var(--rule); }
 .sidebar > * { min-width: 0; }
 .brand { display: flex; align-items: center; gap: 9px; padding: 0 6px; font-size: 14px; font-weight: 500; }
 .sidebar nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .sidebar h2, .sidebar .empty { padding: 0 6px; }
 .sidebar li { display: flex; align-items: center; border-radius: 5px; }
 .sidebar li:not(.asking):hover { background: var(--raised); }
-.sidebar li:has([aria-current]) { background: var(--hover); }
+.sidebar li:has([aria-current]) { background: color-mix(in srgb, var(--flame) 12%, var(--panel)); }
 .sidebar li a { flex: 1; padding: 7px 6px; font: 12.5px var(--mono); color: var(--soft); }
-.sidebar li a[aria-current] { color: var(--ink); }
+.sidebar li a[aria-current] { color: var(--flame); }
 .remove { display: grid; place-items: center; width: 30px; height: 30px; color: var(--faint); }
 .remove:hover { color: var(--ink); }
 .remove svg { stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
@@ -125,7 +127,7 @@ button:disabled { cursor: default; }
 .wallet[data-stale="true"] :is(.summary, .rail, .activity table) { opacity: 0.6; }
 .wallet[data-stale="true"] .dot { background: var(--faint); box-shadow: none; }
 .pnl { grid-area: pnl; }
-.rail { grid-area: rail; border-left: 1px solid var(--rule); }
+.rail { background: var(--panel); grid-area: rail; border-left: 1px solid var(--rule); }
 .activity { grid-area: activity; border-top: 1px solid var(--rule); }
 
 .summary { grid-area: summary; display: flex; flex-wrap: wrap; align-items: end; gap: 14px 36px; padding: 16px var(--pad) 18px; border-bottom: 1px solid var(--rule); }
@@ -163,9 +165,9 @@ select[data-set="true"] { border-color: var(--flame); color: var(--ink); }
 .chart svg { display: block; touch-action: pan-y; cursor: crosshair; }
 .chart text { font: 10.5px var(--mono); fill: var(--faint); }
 .chart .grid { stroke: var(--rule); }
-.chart .grid[data-zero="true"] { stroke: #3c414d; }
+.chart .grid[data-zero="true"] { stroke: var(--axis); }
 .chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.chart .volume { fill: #343a48; }
+.chart .volume { fill: #3c4856; }
 .chart .volume[data-active="true"] { fill: var(--soft); }
 .chart .crosshair { stroke: var(--faint); }
 .chart circle { stroke: var(--ground); stroke-width: 2; }
@@ -201,7 +203,7 @@ select[data-set="true"] { border-color: var(--flame); color: var(--ink); }
 .markets li > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .markets .num { text-align: right; color: var(--soft); }
 .bar { position: relative; height: 6px; }
-.bar::before { content: ""; position: absolute; left: 50%; inset-block: -4px; width: 1px; background: #3c414d; }
+.bar::before { content: ""; position: absolute; left: 50%; inset-block: -4px; width: 1px; background: var(--axis); }
 .bar i { position: absolute; inset-block: 0; min-width: 1px; }
 .bar .long { left: 50%; border-radius: 0 3px 3px 0; }
 .bar .short { right: 50%; border-radius: 3px 0 0 3px; }

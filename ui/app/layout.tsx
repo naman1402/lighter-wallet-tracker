@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description: "Live positions, fills, funding and PnL of public Lighter wallets.",
 };
 
-export const viewport: Viewport = { themeColor: "#0b0c0f", colorScheme: "dark" };
+export const viewport: Viewport = { themeColor: "#0b0e11", colorScheme: "dark" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

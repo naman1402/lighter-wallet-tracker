@@ -31,6 +31,7 @@ export function PnlChart({ points, metric, resolution }: Props) {
 
   const plot = useMemo(() => layout(points, metric, width), [points, metric, width]);
   const { xs, ys, zero, line, area, bars, yTicks } = plot;
+  const baseline = (zero - TOP) / (PLOT_BOTTOM - TOP);
   const last = points.length - 1;
   // A shorter range can replace the points under the pointer.
   const index = active === null ? null : Math.min(active, last);
@@ -82,8 +83,14 @@ export function PnlChart({ points, metric, resolution }: Props) {
         >
           <defs>
             <linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={TOP} y2={PLOT_BOTTOM}>
-              <stop offset={(zero - TOP) / (PLOT_BOTTOM - TOP)} stopColor="var(--gain)" />
-              <stop offset={(zero - TOP) / (PLOT_BOTTOM - TOP)} stopColor="var(--loss)" />
+              <stop offset={baseline} stopColor="var(--gain)" />
+              <stop offset={baseline} stopColor="var(--loss)" />
+            </linearGradient>
+            <linearGradient id={`${gradient}-area`} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1={TOP} y2={PLOT_BOTTOM}>
+              <stop stopColor="var(--gain)" stopOpacity={0.22} />
+              <stop offset={baseline} stopColor="var(--gain)" stopOpacity={0.02} />
+              <stop offset={baseline} stopColor="var(--loss)" stopOpacity={0.02} />
+              <stop offset="1" stopColor="var(--loss)" stopOpacity={0.22} />
             </linearGradient>
           </defs>
           {yTicks.map(({ value, y }) => (
@@ -92,7 +99,7 @@ export function PnlChart({ points, metric, resolution }: Props) {
               <text x={width} y={y + 4} textAnchor="end">{signedCompactUsd(value)}</text>
             </g>
           ))}
-          <path d={area} fill={`url(#${gradient})`} opacity={0.12} />
+          <path d={area} fill={`url(#${gradient}-area)`} />
           <path d={line} className="line" stroke={`url(#${gradient})`} />
           {bars.map((bar, i) => <rect key={i} className="volume" data-active={i === index} {...bar} />)}
           <text x={width} y={VOLUME_BOTTOM} textAnchor="end">Volume</text>
