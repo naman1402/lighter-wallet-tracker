@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AccountDelta, Asset, Fill, FillPage, Position, TrackedAccount, Wallet } from "../lib/types.ts";
-import { appendFills, applyFrame, assetsOf, fillKey, marketsOf, realizedOf, totalsOf, worstCoverage } from "../lib/wallet.ts";
+import { appendFills, applyFrame, assetsOf, directionOf, fillKey, groupFills, marketsOf, realizedOf, summaryOf, totalsOf, worstCoverage } from "../lib/wallet.ts";
 
 const position = (market_id: number, sign: number, size: string, value: string): Position => ({
   market_id,
@@ -105,6 +105,33 @@ test("an older page is dropped when the fills it continues have changed", () => 
   assert.equal(fillKey(held.trades.at(-1)!), "5:2:buy");
 });
 
+test("partial fills of one order become one row", () => {
+  const fill = (trade_id: number, bid_id: string, size: string, usd_amount: string, realized_pnl: string | null) =>
+    ({
+      account_index: 2,
+      side: "buy",
+      action: "reduce",
+      realized_pnl,
+      trade: { trade_id, bid_id, ask_id: `${trade_id}`, market_id: 1, type: "trade", size, usd_amount, is_maker_ask: false },
+    }) as Fill;
+  const fills = [
+    fill(9, "70", "0.1", "10", "1.5"), fill(8, "71", "5", "500", "0"), fill(7, "70", "0.2", "23", null),
+    fill(6, "70", "0.1", "11", "-0.5"), fill(5, "0", "1", "1", "0"), fill(4, "0", "1", "1", "0"),
+  ];
+
+  const groups = groupFills(fills);
+
+  assert.deepEqual(groups.map((g) => g.map((f) => f.trade.trade_id)), [[9, 7, 6], [8], [5], [4]]);
+  assert.deepEqual(summaryOf(groups[0]!), { size: "0.4", value: "44", price: 110, role: "Maker", confirmed: "1", pending: 1 });
+});
+
+test("a direction names what the fill did to the position", () => {
+  const direction = (side: string, action: string | null) => directionOf({ side, action } as Fill);
+  assert.equal(direction("buy", "reduce"), "Reduce Short");
+  assert.equal(direction("sell", "reduce"), "Reduce Long");
+  assert.equal(direction("buy", "flip"), "Flip to Long");
+  assert.equal(direction("sell", null), "Sell");
+});
 
 test("one account with a gap marks the whole history", () => {
   assert.equal(worstCoverage(["continuous", "gap", "syncing"]), "gap");

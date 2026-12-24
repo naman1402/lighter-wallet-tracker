@@ -82,6 +82,10 @@ export type Fill = {
     size: string;
     price: string;
     usd_amount: string;
+    /** Order ID of the seller. "0" when Lighter left it out. */
+    ask_id: string;
+    /** Order ID of the buyer, likewise. */
+    bid_id: string;
     is_maker_ask: boolean;
     /** Unix milliseconds. */
     timestamp: number;
