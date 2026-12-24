@@ -57,7 +57,11 @@ function Rankings({ query }: { query: string }) {
     </p>
   );
   if (!board) return <p className="blank" role="status">Loading rankings…</p>;
-  if (!board.entries.length) return <p className="blank">No rankings for this period.</p>;
+  const entries = board.entries.flatMap((entry) => {
+    const address = normalizeAddress(entry.l1_address);
+    return address ? [{ ...entry, address }] : [];
+  });
+  if (!entries.length) return <p className="blank" role="status">No rankings for this period.</p>;
 
   return (
     <>
@@ -67,19 +71,18 @@ function Rankings({ query }: { query: string }) {
             <tr><th>#</th><th>Wallet</th><th>PnL</th><th>Volume</th><th>Account value</th><th aria-label="Tracking" /></tr>
           </thead>
           <tbody>
-            {board.entries.map((entry) => {
-              const address = normalizeAddress(entry.l1_address);
-              if (!address) return null;
+            {entries.map((entry) => {
+              const { address } = entry;
               const href = `/w/${address}`;
               return (
                 <tr key={address}>
                   <td>{entry.rank}</td>
-                  <td><Link href={href} title={address} prefetch={false}>{shortAddress(address)}</Link></td>
+                  <td><Link href={href} aria-label={address} title={address} prefetch={false}>{shortAddress(address)}</Link></td>
                   <td><Signed value={entry.pnl} format={signedCompactUsd} /></td>
                   <td title={entry.volume}>{compactUsd(entry.volume)}</td>
                   <td title={entry.account_value}>{compactUsd(entry.account_value)}</td>
                   <td>{wallets?.includes(address)
-                    ? <Link className="link" href={href}>View</Link>
+                    ? <Link className="link" href={href} aria-label={`View ${address}`}>View</Link>
                     : <TrackButton address={address}>Track</TrackButton>}</td>
                 </tr>
               );

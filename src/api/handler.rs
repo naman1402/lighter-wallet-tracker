@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 use super::app::App;
 use super::errors::ApiError;
 use super::types::{AccountFunding, FundingView, LimitQuery, PnlQuery, TradesView, WalletView};
-use crate::core::{FillPnl, MAX_RECENT_TRADES, WalletPnl, merge_trades, wallet_pnl};
+use crate::core::{
+    FillPnl, MAX_RECENT_TRADES, WalletPnl, merge_trades, normalize_address, trading_accounts,
+    wallet_pnl,
+};
 use crate::data::lighter::{Leaderboard, LeaderboardQuery, Resolution};
 use crate::tracker::{Coverage, Error, TrackedAccount, Wallet};
 
@@ -32,8 +35,9 @@ pub(super) async fn preview(
     State(app): State<App>,
     Path(address): Path<String>,
 ) -> Result<Json<WalletView>, ApiError> {
-    let address = crate::core::normalize_address(&address).ok_or(Error::InvalidAddress)?;
-    let accounts = crate::core::trading_accounts(&app.client, &address)
+    let address = normalize_address(&address).ok_or(Error::InvalidAddress)?;
+    // shortcut: unpaced Lighter requests on the tracker's IP quota, pace them if the API leaves loopback
+    let accounts = trading_accounts(&app.client, &address)
         .await?
         .into_iter()
         .map(|a| TrackedAccount::new(address.clone(), a))

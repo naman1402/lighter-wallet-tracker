@@ -21,7 +21,7 @@ pub(super) struct PnlQuery {
     pub resolution: Option<Resolution>,
 }
 
-/// A tracked wallet without its fill and funding histories.
+/// A tracked or previewed wallet without its fill and funding histories.
 #[derive(Debug, Serialize)]
 pub(super) struct WalletView {
     address: String,

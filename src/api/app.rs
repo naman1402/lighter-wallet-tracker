@@ -2,23 +2,23 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use tokio::net::TcpListener;
-
 use super::route::router;
 use crate::data::lighter::{Client, Error, Leaderboard, LeaderboardQuery};
-
-type Boards = HashMap<LeaderboardQuery, (Instant, Leaderboard)>;
 use crate::tracker::Tracker;
+
+type Board = Arc<Mutex<Option<(Instant, Leaderboard)>>>;
 
 /// What every request handler shares. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct App {
     pub(super) client: Client,
     pub(super) tracker: Tracker,
-    boards: Arc<Mutex<Boards>>,
+    boards: Arc<Mutex<HashMap<LeaderboardQuery, Board>>>,
 }
 
 impl App {
@@ -32,15 +32,17 @@ impl App {
     }
 
     pub(super) async fn leaderboard(&self, query: LeaderboardQuery) -> Result<Leaderboard, Error> {
-        // Serialize cache misses so simultaneous home page visits share one upstream call.
-        let mut boards = self.boards.lock().await;
-        if let Some((at, board)) = boards.get(&query)
+        // One lock per ranking: simultaneous visits share one upstream call,
+        // and a slow ranking does not hold up the cached ones.
+        let cell = self.boards.lock().await.entry(query).or_default().clone();
+        let mut held = cell.lock().await;
+        if let Some((at, board)) = &*held
             && at.elapsed() < Duration::from_secs(300)
         {
             return Ok(board.clone());
         }
         let board = self.client.pnl_leaderboard(query).await?;
-        boards.insert(query, (Instant::now(), board.clone()));
+        *held = Some((Instant::now(), board.clone()));
         Ok(board)
     }
 }

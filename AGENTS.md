@@ -22,7 +22,7 @@ subaccounts. Never sign transactions, submit orders or request private keys.
 - `src/lib.rs` exposes the backend modules. `src/main.rs` starts the tracker
   and the API on mainnet. Its settings are constants; the bind address is the
   optional first argument. No environment variables.
-- `api/` is a thin axum layer with no state or business logic of its own:
+- `api/` is a thin axum layer with no business logic and no state beyond the ranking cache:
   `app` (shared state, serve), `route`, `handler`, `ws`, `errors`, `types`.
   It has no authentication. Tracked wallet, trade and funding
   answers come from tracker memory. PnL costs one unpaced Lighter request

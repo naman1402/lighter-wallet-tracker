@@ -71,11 +71,13 @@ async fn untracked_and_malformed_addresses_are_refused_with_a_reason() {
     let untracked = call(Method::GET, &host, &format!("/wallets/{WALLET}/funding")).await;
     let malformed = call(Method::PUT, &host, "/wallets/0x1234").await;
     let no_start = call(Method::GET, &host, &format!("/wallets/{WALLET}/pnl")).await;
+    let ranking = call(Method::GET, &host, "/leaderboard?sort_by=unknown").await;
 
     let reason = json!({ "error": "wallet is not subscribed" });
     assert_eq!(untracked, (StatusCode::NOT_FOUND, reason));
     assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
     assert!(no_start.1["error"].is_string(), "{no_start:?}");
+    assert_eq!(ranking.0, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -129,16 +131,8 @@ async fn rankings_share_a_cache_and_open_wallets_without_tracking() {
         json!([])
     );
     let request = &upstream.await.unwrap()[0];
-    assert!(request.contains("sort_by=volume") && request.contains("time_window=7d"));
-}
-
-#[tokio::test]
-async fn unsupported_rankings_are_rejected_before_fetching() {
-    let (host, _) = start(vec![]).await;
-    assert_eq!(
-        call(Method::GET, &host, "/leaderboard?sort_by=unknown")
-            .await
-            .0,
-        StatusCode::BAD_REQUEST
+    assert!(
+        request.contains("pnlLeaderboard?limit=10&sort_dir=desc&sort_by=volume&time_window=7d"),
+        "{request}"
     );
 }

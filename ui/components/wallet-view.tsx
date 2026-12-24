@@ -78,7 +78,7 @@ export function WalletView({ address }: { address: string }) {
         )}
       </div>
       {snapshot.resolved && all.length > 0 ? (
-        <div className={untracked ? "wallet preview" : "wallet"} data-stale={!untracked && link !== "live"}>
+        <div className="wallet" data-stale={!untracked && link !== "live"}>
           <Summary accounts={shown} />
           {untracked ? (
             <p className="pnl preview-info">Current portfolio snapshot. Track this wallet for live updates, PnL charts, fills and funding.</p>

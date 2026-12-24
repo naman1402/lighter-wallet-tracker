@@ -21,7 +21,6 @@ const NOTHING = { rows: null, error: null };
 /** Follows one tracked wallet until unmount. Never starts or stops tracking on the server. */
 export function useWallet(address: string) {
   const { wallets } = useWatchlist();
-  const listed = wallets?.includes(address);
   const [link, setLink] = useState<Link>("connecting");
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [fills, setFills] = useState<Recent<Fill>>(NOTHING);
@@ -77,6 +76,7 @@ export function useWallet(address: string) {
         const held = await request<Wallet>(path, { signal });
         if (signal.aborted) return;
         setWallet(held);
+        setLink((l) => (l === "untracked" ? "connecting" : l));
         setUpdatedAt(Date.now());
       } catch (cause) {
         if (signal.aborted) return;
@@ -109,8 +109,8 @@ export function useWallet(address: string) {
 
   // The same address may be tracked in the sidebar or another tab while previewing.
   useEffect(() => {
-    if (link === "untracked" && listed) setAttempt((n) => n + 1);
-  }, [link, listed]);
+    if (link === "untracked" && wallets?.includes(address)) setAttempt((n) => n + 1);
+  }, [link, wallets, address]);
 
   const reconnect = useCallback(() => {
     setLink("connecting");

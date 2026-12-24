@@ -267,7 +267,9 @@ td time { color: var(--soft); }
 .board .tabs button[aria-pressed="true"] { color: var(--flame); background: var(--raised); }
 .board :is(th,td):nth-child(2) { text-align: left; }
 .board :is(th,td):first-child { width: 42px; color: var(--faint); }
-.board td { padding-block: 10px; }
+.board td { padding-block: 2px; }
+.board td :is(a, button) { display: inline-block; padding-block: 8px; }
+.board .field-error { display: block; max-width: 120px; white-space: normal; overflow-wrap: anywhere; }
 .board tr:hover td { background: var(--panel); }
 .board a:hover { color: var(--flame); }
 .board .link { font-family: "Spline Sans Variable", system-ui, sans-serif; text-decoration: none; }
@@ -280,6 +282,7 @@ td time { color: var(--soft); }
   .board .toolbar { padding-inline: 0; }
   .board .tabs button { padding-inline: 6px; }
   .board :is(td,th) { padding-inline: 5px; font-size: 11px; }
-  .board :is(td,th):first-child { width: auto; }
+  .board :is(td,th):first-child { position: static; width: auto; }
+  .board :is(td,th):nth-child(2) { position: sticky; left: 0; background: var(--ground); }
   .board :is(td,th):last-child { position: sticky; right: 0; background: var(--ground); }
 }

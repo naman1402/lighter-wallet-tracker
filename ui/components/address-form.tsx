@@ -74,6 +74,7 @@ export function TrackButton(props: { address: string; onTracked?: () => void; ch
     <>
       <button
         className="link"
+        aria-label={`${props.children} ${props.address}`}
         disabled={busy}
         onClick={async () => (await track(props.address)) && props.onTracked?.()}
       >

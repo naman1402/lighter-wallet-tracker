@@ -21,7 +21,7 @@ export default function Home() {
           {error} Start it with <code>make run</code> in the repository root. This page reconnects by itself.
         </p>
       )}
-      <Leaderboard />
+      {!error && <Leaderboard />}
     </section>
   );
 }
