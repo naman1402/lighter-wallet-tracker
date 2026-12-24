@@ -14,7 +14,7 @@ import { TrackButton } from "./address-form.tsx";
 import { Signed } from "./ui.tsx";
 
 export function WalletView({ address }: { address: string }) {
-  const { link, wallet, fills, funding, error, updatedAt, reconnect } = useWallet(address);
+  const { link, wallet, fills, funding, error, updatedAt } = useWallet(address);
   const [selected, setSelected] = useState<number | null>(null);
   const [preview, setPreview] = useState<Wallet | null>(null);
   const [previewError, setPreviewError] = useState("");
@@ -35,7 +35,7 @@ export function WalletView({ address }: { address: string }) {
       <section className="home">
         <h1 className="address">{shortAddress(address)}</h1>
         {previewError && untracked ? (
-          <Untracked address={address} onTracked={reconnect}>Could not load preview. {previewError}</Untracked>
+          <Untracked address={address}>Could not load preview. {previewError}</Untracked>
         ) : (
           <p role="status">{error ? `${error} Retrying.` : "Loading wallet"}</p>
         )}
@@ -57,12 +57,12 @@ export function WalletView({ address }: { address: string }) {
         <h1 className="address" title={address}>{shortAddress(address)}</h1>
         <CopyButton text={address} />
         {untracked ? (
-          <span className="preview-label">Preview · <TrackButton address={address} onTracked={reconnect}>Track</TrackButton></span>
+          <span className="preview-label">Preview · <TrackButton address={address}>Track</TrackButton></span>
         ) : <Status link={link} wallet={snapshot} />}
       </header>
       <div className="notices">
         {wallet && link === "untracked" && (
-          <Untracked address={address} onTracked={reconnect}>
+          <Untracked address={address}>
             The tracker stopped following this wallet, either by removal or a restart. These are the last known figures.
           </Untracked>
         )}
@@ -157,10 +157,10 @@ function Notice({ children }: { children: React.ReactNode }) {
   return <p className="notice" data-tone="warn" role="status">{children}</p>;
 }
 
-function Untracked(props: { address: string; onTracked: () => void; children: React.ReactNode }) {
+function Untracked(props: { address: string; children: React.ReactNode }) {
   return (
     <p className="notice" data-tone="warn">
-      {props.children} <TrackButton address={props.address} onTracked={props.onTracked}>Track it</TrackButton>
+      {props.children} <TrackButton address={props.address}>Track it</TrackButton>
     </p>
   );
 }

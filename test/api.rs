@@ -65,7 +65,7 @@ async fn tracked_wallet_shows_open_positions_with_exact_decimals() {
 }
 
 #[tokio::test]
-async fn untracked_and_malformed_addresses_are_refused_with_a_reason() {
+async fn bad_requests_are_refused_with_a_reason() {
     let (host, _lighter) = start(vec![]).await;
 
     let untracked = call(Method::GET, &host, &format!("/wallets/{WALLET}/funding")).await;

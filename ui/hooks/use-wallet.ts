@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useWatchlist } from "./use-watchlist.tsx";
 import { ApiError, messageOf, request } from "../lib/api.ts";
 import type { Fill, Frame, Payment, Wallet } from "../lib/types.ts";
@@ -80,7 +80,10 @@ export function useWallet(address: string) {
         setUpdatedAt(Date.now());
       } catch (cause) {
         if (signal.aborted) return;
-        if (cause instanceof ApiError && cause.status === 404) return setLink("untracked");
+        if (cause instanceof ApiError && cause.status === 404) {
+          setError(null);
+          return setLink("untracked");
+        }
         setError(messageOf(cause));
         return retry();
       }
@@ -107,17 +110,12 @@ export function useWallet(address: string) {
     };
   }, [address, attempt]);
 
-  // The same address may be tracked in the sidebar or another tab while previewing.
+  // Tracking refreshes the watchlist, whether from this page, the sidebar or another tab.
   useEffect(() => {
     if (link === "untracked" && wallets?.includes(address)) setAttempt((n) => n + 1);
   }, [link, wallets, address]);
 
-  const reconnect = useCallback(() => {
-    setLink("connecting");
-    setAttempt((n) => n + 1);
-  }, []);
-
-  return { link, wallet, fills, funding, error, updatedAt, reconnect };
+  return { link, wallet, fills, funding, error, updatedAt };
 }
 
 /** Runs `load` at most once per cooldown, and once more when it was asked for meanwhile. */

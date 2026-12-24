@@ -15,6 +15,7 @@ type Board = {
 };
 
 export function Leaderboard() {
+  const { error } = useWatchlist();
   const [metric, setMetric] = useState("pnl");
   const [period, setPeriod] = useState("24h");
 
@@ -31,7 +32,8 @@ export function Leaderboard() {
           ))}
         </div>
       </div>
-      <Rankings key={metric + period} query={`sort_by=${metric}&time_window=${period}`} />
+      {/* Remounting when the backend returns reloads the rankings and keeps the tabs. */}
+      {!error && <Rankings key={metric + period} query={`sort_by=${metric}&time_window=${period}`} />}
     </section>
   );
 }
@@ -77,7 +79,7 @@ function Rankings({ query }: { query: string }) {
               return (
                 <tr key={address}>
                   <td>{entry.rank}</td>
-                  <td><Link href={href} aria-label={address} title={address} prefetch={false}>{shortAddress(address)}</Link></td>
+                  <td><Link href={href} title={address} prefetch={false}>{shortAddress(address)}</Link></td>
                   <td><Signed value={entry.pnl} format={signedCompactUsd} /></td>
                   <td title={entry.volume}>{compactUsd(entry.volume)}</td>
                   <td title={entry.account_value}>{compactUsd(entry.account_value)}</td>

@@ -68,7 +68,7 @@ export function AddressForm() {
   );
 }
 
-export function TrackButton(props: { address: string; onTracked?: () => void; children: React.ReactNode }) {
+export function TrackButton(props: { address: string; children: string }) {
   const { track, busy, error } = useTrack();
   return (
     <>
@@ -76,7 +76,7 @@ export function TrackButton(props: { address: string; onTracked?: () => void; ch
         className="link"
         aria-label={`${props.children} ${props.address}`}
         disabled={busy}
-        onClick={async () => (await track(props.address)) && props.onTracked?.()}
+        onClick={() => track(props.address)}
       >
         {props.children}
       </button>
