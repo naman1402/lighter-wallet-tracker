@@ -76,7 +76,7 @@ async fn streamed_fills_of_several_wallets_land_in_their_history() {
     assert!(backfilled, "no account finished its REST trade backfill");
     assert!(
         confirmed.len() >= 2,
-        "only {confirmed:?} had a streamed fill in {WATCH:?}, see the snapshot lines for errors"
+        "only {confirmed:?} had a streamed fill in {WATCH:?}, see the tracker error lines"
     );
 }
 
@@ -90,21 +90,16 @@ async fn get(url: &str) -> Value {
     serde_json::from_str(&response.unwrap().text().await.unwrap()).unwrap()
 }
 
-/// Prints one API frame. Returns the account and ID of its newest fill, if it has one.
-/// Leaves out positions: a market maker's arrive hundreds of times a second, mostly unchanged.
+/// Prints a frame's fills, funding and tracker errors. Returns the account and ID of its
+/// newest fill, if it has one. Positions, equity and healthy snapshots would bury the trading.
 fn log(wallet: &str, frame: &Value) -> Option<(i64, i64)> {
     if frame["type"] == "snapshot" {
-        let accounts = frame["wallet"]["accounts"].as_array().unwrap();
-        let live = accounts.iter().filter(|a| live(a)).count();
-        let error = frame["wallet"]["error"].as_str().unwrap_or("none");
-        let total = accounts.len();
-        println!("[{wallet}] snapshot: {live} of {total} accounts live, error: {error}");
+        if let Some(error) = frame["wallet"]["error"].as_str() {
+            println!("[{wallet}] tracker error: {error}");
+        }
         return None;
     }
     if frame["type"] == "stats" {
-        let account = &frame["account"];
-        let equity = text(&frame["stats"]["portfolio_value"]);
-        println!("[{wallet}] account {account} equity {equity}");
         return None;
     }
     let data = &frame["data"];

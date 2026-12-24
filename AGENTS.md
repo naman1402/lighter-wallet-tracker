@@ -14,7 +14,7 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   `[[test]]` entries in Cargo.toml. Keep CI tests offline. Test one scenario
   per function with a few assertions, and group tests in `mod` blocks.
 - Run `make e2e` for the live check in `test/e2e/`. It subscribes the eight
-  busiest mainnet wallets on its own port and logs their updates for a minute.
+  busiest mainnet wallets on its own port and logs their fills and funding for a minute.
   It needs every wallet live and streamed fills from two of them in `/trades`,
   so it can fail when Lighter is down, reconnecting or quiet. Stop any other
   backend first: they share the IP quota.
