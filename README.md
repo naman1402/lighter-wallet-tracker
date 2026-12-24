@@ -12,6 +12,9 @@ mainnet, across its main account and subaccounts:
 
 It is read-only. It uses public Lighter data and never asks for keys or signs anything.
 
+Live demo: https://ui-production-ac01d061.up.railway.app (shared and without login, so the
+watchlist is whatever visitors made it, and it resets on every deploy).
+
 ![Home page with the leaderboard](assets/leaderboard.png)
 
 ![A tracked wallet](assets/wallet.png)
