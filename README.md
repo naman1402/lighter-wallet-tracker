@@ -16,7 +16,7 @@ It is read-only. It uses public Lighter data and never asks for keys or signs an
 
 ![A tracked wallet](assets/wallet.png)
 
-[Watch the 18-second demo](assets/demo.mp4)
+![18-second demo: tracking a wallet, the PnL chart and the fills tab](assets/demo.gif)
 
 ## Run it
 

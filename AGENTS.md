@@ -13,7 +13,7 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   uncommitted, so carry on without them where they are absent.
 - `README.md` is the short user guide. `ARCHITECTURE.md` explains the backend
   in Mermaid diagrams. Update them when routes, limits, timers or make targets
-  change. Screenshots and the demo video live in `assets/`.
+  change. Screenshots and the demo GIF live in `assets/`.
 - A backend on 8080 and a dashboard on 3100 may already be running. Stop only
   processes you started, by PID, never with `pkill`. Restarting the backend
   clears the watchlist, and `make ui-build` replaces the files that a running
