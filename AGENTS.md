@@ -9,15 +9,23 @@ subaccounts. Never sign transactions, submit orders or request private keys.
 - Use Rust 2024. Run `make build` to format and build, then `make test`.
 - Check `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings`.
 - Before writing or reviewing Rust, read `.agents/skills/rust-best-practices`
-  and `.agents/skills/rust-async-patterns` and apply them.
+  and `.agents/skills/rust-async-patterns` and apply them. They are local and
+  uncommitted, so carry on without them where they are absent.
+- `README.md` is the short user guide. `ARCHITECTURE.md` explains the backend
+  in Mermaid diagrams. Update them when routes, limits, timers or make targets
+  change. Screenshots and the demo video live in `assets/`.
+- A backend on 8080 and a dashboard on 3100 may already be running. Stop only
+  processes you started, by PID, never with `pkill`. Restarting the backend
+  clears the watchlist, and `make ui-build` replaces the files that a running
+  `make ui-run` serves.
 - Register integration tests in the singular `test/` directory with explicit
   `[[test]]` entries in Cargo.toml. Keep CI tests offline. Test one scenario
   per function with a few assertions, and group tests in `mod` blocks.
 - Run `make e2e` for the live check in `test/e2e/`. It subscribes the eight
-  busiest mainnet wallets on its own port and logs their fills and funding for a minute.
-  It needs every wallet live and streamed fills from two of them in `/trades`,
-  so it can fail when Lighter is down, reconnecting or quiet. Stop any other
-  backend first: they share the IP quota.
+  busiest mainnet wallets on its own port and logs their fills and funding
+  for a minute. It needs every wallet live and streamed fills from two of them
+  in `/trades`, so it can fail when Lighter is down, reconnecting or quiet.
+  Stop any other backend first: they share the IP quota.
 - The library denies `missing_docs`. Document every public item.
 - Only the main agent commits, after review. Use one-line commit messages
   without co-author trailers. Keep local skills in `.agents/` uncommitted.
