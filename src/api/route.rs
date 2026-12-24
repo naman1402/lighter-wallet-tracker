@@ -7,6 +7,8 @@ use super::{handler, ws};
 pub(super) fn router(app: App) -> Router {
     Router::new()
         .route("/health", get(handler::health))
+        .route("/leaderboard", get(handler::leaderboard))
+        .route("/wallets/{address}/preview", get(handler::preview))
         .route("/wallets", get(handler::list))
         .route(
             "/wallets/{address}",

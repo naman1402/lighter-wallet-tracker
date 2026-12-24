@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AccountDelta, Asset, Fill, Position, TrackedAccount, Wallet } from "../lib/types.ts";
-import { applyFrame, assetsOf, marketsOf, realizedOf, totalsOf, worstCoverage } from "../lib/wallet.ts";
+import type { AccountDelta, Asset, Fill, FillPage, Position, TrackedAccount, Wallet } from "../lib/types.ts";
+import { appendFills, applyFrame, assetsOf, fillKey, marketsOf, realizedOf, totalsOf, worstCoverage } from "../lib/wallet.ts";
 
 const position = (market_id: number, sign: number, size: string, value: string): Position => ({
   market_id,
@@ -92,6 +92,19 @@ test("unknown realized PnL counts as pending, never as zero", () => {
   assert.deepEqual(realizedOf([fill("1.5"), fill(null), fill("-0.5")]), { confirmed: "1", pending: 1 });
   assert.deepEqual(realizedOf([fill(null)]), { confirmed: null, pending: 1 });
 });
+
+const fillPage = (ids: number[]): FillPage => ({
+  trades: ids.map((trade_id) => ({ account_index: 2, side: "buy", trade: { trade_id } }) as Fill),
+  has_older: true,
+});
+
+test("an older page is dropped when the fills it continues have changed", () => {
+  const held = fillPage([6, 5]);
+  assert.equal(appendFills(held, "4:2:buy", fillPage([3])), held);
+  assert.deepEqual(appendFills(held, "5:2:buy", fillPage([4]))!.trades.map((f) => f.trade.trade_id), [6, 5, 4]);
+  assert.equal(fillKey(held.trades.at(-1)!), "5:2:buy");
+});
+
 
 test("one account with a gap marks the whole history", () => {
   assert.equal(worstCoverage(["continuous", "gap", "syncing"]), "gap");

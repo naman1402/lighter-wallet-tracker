@@ -24,7 +24,7 @@ pub struct TrackedAccount {
 }
 
 impl TrackedAccount {
-    pub(super) fn new(wallet: String, account: Account) -> Self {
+    pub(crate) fn new(wallet: String, account: Account) -> Self {
         Self {
             account,
             stats: None,

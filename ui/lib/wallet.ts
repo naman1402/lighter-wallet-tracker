@@ -5,6 +5,7 @@ import type {
   Asset,
   Coverage,
   Fill,
+  FillPage,
   Frame,
   Position,
   Stats,
@@ -111,6 +112,16 @@ export function marketsOf(accounts: Account[]): { symbol: string; net: string }[
     markets.set(position.market_id, { symbol: position.symbol, net: sum(net) });
   }
   return [...markets.values()].sort((a, b) => Math.abs(+b.net) - Math.abs(+a.net));
+}
+
+/** Identifies a row, and is the cursor for the fills after it. */
+export const fillKey = ({ trade, account_index, side }: Fill) => `${trade.trade_id}:${account_index}:${side}`;
+
+/** Adds the page asked for with `cursor`, unless a refresh has changed the last fill since. */
+export function appendFills(held: FillPage | null, cursor: string, page: FillPage): FillPage | null {
+  const last = held?.trades.at(-1);
+  if (!held || !last || fillKey(last) !== cursor) return held;
+  return { trades: [...held.trades, ...page.trades], has_older: page.has_older };
 }
 
 /** Realized PnL of exactly these fills. `confirmed` is null when no amount is known. */

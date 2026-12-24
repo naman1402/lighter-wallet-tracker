@@ -65,17 +65,23 @@ async fn tracked_wallet_shows_open_positions_with_exact_decimals() {
 }
 
 #[tokio::test]
-async fn untracked_and_malformed_addresses_are_refused_with_a_reason() {
+async fn bad_requests_are_refused_with_a_reason() {
     let (host, _lighter) = start(vec![]).await;
 
     let untracked = call(Method::GET, &host, &format!("/wallets/{WALLET}/funding")).await;
     let malformed = call(Method::PUT, &host, "/wallets/0x1234").await;
     let no_start = call(Method::GET, &host, &format!("/wallets/{WALLET}/pnl")).await;
+    let ranking = call(Method::GET, &host, "/leaderboard?sort_by=unknown").await;
+    let cursor = format!("/wallets/{WALLET}/trades?before=5:7:both");
+    let cursor = call(Method::GET, &host, &cursor).await;
 
     let reason = json!({ "error": "wallet is not subscribed" });
     assert_eq!(untracked, (StatusCode::NOT_FOUND, reason));
     assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
     assert!(no_start.1["error"].is_string(), "{no_start:?}");
+    assert_eq!(ranking.0, StatusCode::BAD_REQUEST);
+    assert_eq!(cursor.0, StatusCode::BAD_REQUEST);
+    assert!(cursor.1["error"].is_string(), "{cursor:?}");
 }
 
 #[tokio::test]
@@ -108,5 +114,29 @@ async fn websocket_opens_with_a_snapshot_and_refuses_an_untracked_wallet() {
     assert_eq!(
         (&frame["type"], &frame["wallet"]["address"]),
         (&json!("snapshot"), &json!(WALLET))
+    );
+}
+
+#[tokio::test]
+async fn rankings_share_a_cache_and_open_wallets_without_tracking() {
+    let board = r#"{"code":200,"updated_at":123,"entries":[{"rank":1,"l1_address":"0xabcdefabcdefabcdefabcdefabcdefabcdefabcd","pnl":-0.1234567890123456789,"volume":42,"account_value":50}]}"#;
+    let (host, upstream) = start(vec![board, ACCOUNTS]).await;
+    let path = "/leaderboard?sort_by=volume&time_window=7d";
+    let (a, b) = tokio::join!(
+        call(Method::GET, &host, path),
+        call(Method::GET, &host, path)
+    );
+    assert_eq!(a, b);
+    assert_eq!(a.1["entries"][0]["pnl"], "-0.1234567890123456789");
+    let preview = call(Method::GET, &host, &format!("/wallets/{WALLET}/preview")).await;
+    assert_eq!(preview.1["accounts"][0]["account"]["account_index"], 7);
+    assert_eq!(
+        call(Method::GET, &host, "/wallets").await.1["wallets"],
+        json!([])
+    );
+    let request = &upstream.await.unwrap()[0];
+    assert!(
+        request.contains("pnlLeaderboard?limit=10&sort_dir=desc&sort_by=volume&time_window=7d"),
+        "{request}"
     );
 }

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import type { Recent } from "../hooks/use-wallet.ts";
+import type { Recent, RecentFills } from "../hooks/use-wallet.ts";
+import { messageOf } from "../lib/api.ts";
 import { sign, sum } from "../lib/decimal.ts";
 import { dateTime, derivedPrice, fineUsd, multiple, quantity, rate, signedPercent, usd } from "../lib/format.ts";
 import type { Coverage, Fill, Payment, Position, TrackedAccount } from "../lib/types.ts";
@@ -16,14 +17,15 @@ const COVERAGE: Record<Coverage, string> = {
 };
 
 type Props = {
+  preview: boolean;
   /** The accounts on show. */
   accounts: TrackedAccount[];
   all: TrackedAccount[];
-  fills: Recent<Fill>;
+  fills: RecentFills;
   funding: Recent<Payment>;
 };
 
-export function Activity({ accounts, all, fills, funding }: Props) {
+export function Activity({ preview, accounts, all, fills, funding }: Props) {
   const [tab, setTab] = useState<"positions" | "fills" | "funding">("positions");
   const [market, setMarket] = useState("");
   const [side, setSide] = useState("");
@@ -66,7 +68,7 @@ export function Activity({ accounts, all, fills, funding }: Props) {
     <section className="activity">
       <div className="toolbar">
         <div className="tabs">
-          {tabs.map(([id, label, count]) => (
+          {tabs.slice(0, preview ? 1 : tabs.length).map(([id, label, count]) => (
             <button key={id} aria-pressed={tab === id} onClick={() => { setTab(id); setSide(""); }}>
               {label} <span>{count}</span>
             </button>
@@ -161,7 +163,7 @@ function Positions({ rows, held, names }: { rows: { account: number; position: P
 
 const KINDS = { trade: null, liquidation: "Liquidation", deleverage: "Deleveraged", "market-settlement": "Settlement", other: "Other" };
 
-function Fills({ rows, recent, coverage, names }: { rows: Fill[]; recent: Recent<Fill>; coverage: Coverage; names: Names }) {
+function Fills({ rows, recent, coverage, names }: { rows: Fill[]; recent: RecentFills; coverage: Coverage; names: Names }) {
   const realized = realizedOf(rows);
   return (
     <>
@@ -202,7 +204,34 @@ function Fills({ rows, recent, coverage, names }: { rows: Fill[]; recent: Recent
           ))}
         </tbody>
       </Rows>
+      {recent.hasOlder ? <LoadOlder load={recent.loadOlder} /> : !!recent.rows?.length && (
+        <p className="foot">
+          No older fills in memory. The tracker starts from the newest 100 fills per account and keeps only the latest 500.
+        </p>
+      )}
     </>
+  );
+}
+
+function LoadOlder({ load }: { load: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const click = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await load();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <p className="foot">
+      {error && <span role="alert">Could not load older fills. {error}</span>}
+      <button className="link" disabled={busy} onClick={click}>{busy ? "Loading" : error ? "Try again" : "Load older"}</button>
+    </p>
   );
 }
 

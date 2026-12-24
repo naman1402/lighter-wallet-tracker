@@ -23,6 +23,66 @@ fn as_string<S: Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> 
     serializer.collect_str(id)
 }
 
+/// The six supported mainnet leaderboards.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(default, deny_unknown_fields)]
+pub struct LeaderboardQuery {
+    /// Rank by profit or trading volume.
+    pub sort_by: Ranking,
+    /// Period used by Lighter.
+    pub time_window: Window,
+}
+
+/// Leaderboard ordering, highest first.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Ranking {
+    /// Trading profit and loss.
+    #[default]
+    Pnl,
+    /// Traded volume.
+    Volume,
+}
+
+/// Ranking period.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub enum Window {
+    /// Last 24 hours.
+    #[default]
+    #[serde(rename = "24h")]
+    Day,
+    /// Last seven days.
+    #[serde(rename = "7d")]
+    Week,
+    /// Last 30 days.
+    #[serde(rename = "30d")]
+    Month,
+}
+
+/// Top wallets, as of Lighter's most recent publication.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Leaderboard {
+    /// Unix seconds, independent of our cache time.
+    pub updated_at: i64,
+    /// Highest ranked wallets first.
+    pub entries: Vec<Leader>,
+}
+
+/// Wallet-level figures reported by Lighter for the requested period.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Leader {
+    /// Position in the ranking, starting at one.
+    pub rank: u32,
+    /// Ethereum wallet address.
+    pub l1_address: String,
+    /// Account value in USD.
+    pub account_value: Decimal,
+    /// Profit and loss in USD.
+    pub pnl: Decimal,
+    /// Trading volume in USD.
+    pub volume: Decimal,
+}
+
 /// One page of a cursor-paged list. Pass `next_cursor` back unchanged; `None` is the last page.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Page<T> {

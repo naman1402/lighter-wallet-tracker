@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { type Link, useWallet } from "../hooks/use-wallet.ts";
+import { messageOf, request } from "../lib/api.ts";
 import { sign } from "../lib/decimal.ts";
 import { clock, multiple, shortAddress, usd } from "../lib/format.ts";
 import type { TrackedAccount, Wallet } from "../lib/types.ts";
@@ -13,15 +14,28 @@ import { TrackButton } from "./address-form.tsx";
 import { Signed } from "./ui.tsx";
 
 export function WalletView({ address }: { address: string }) {
-  const { link, wallet, fills, funding, error, updatedAt, reconnect } = useWallet(address);
+  const { link, wallet, fills, funding, error, updatedAt } = useWallet(address);
   const [selected, setSelected] = useState<number | null>(null);
+  const [preview, setPreview] = useState<Wallet | null>(null);
+  const [previewError, setPreviewError] = useState("");
+  const untracked = !wallet && link === "untracked";
 
-  if (!wallet) {
+  useEffect(() => {
+    if (!untracked) return;
+    const abort = new AbortController();
+    request<Wallet>(`/wallets/${address}/preview`, { signal: abort.signal })
+      .then(setPreview)
+      .catch((cause) => { if (!abort.signal.aborted) setPreviewError(messageOf(cause)); });
+    return () => abort.abort();
+  }, [address, untracked]);
+
+  const snapshot = wallet ?? (untracked ? preview : null);
+  if (!snapshot) {
     return (
       <section className="home">
         <h1 className="address">{shortAddress(address)}</h1>
-        {link === "untracked" ? (
-          <Untracked address={address} onTracked={reconnect}>The tracker does not follow this wallet.</Untracked>
+        {previewError && untracked ? (
+          <Untracked address={address}>Could not load preview. {previewError}</Untracked>
         ) : (
           <p role="status">{error ? `${error} Retrying.` : "Loading wallet"}</p>
         )}
@@ -29,11 +43,11 @@ export function WalletView({ address }: { address: string }) {
     );
   }
 
-  const all = wallet.accounts;
+  const all = snapshot.accounts;
   const account = all.find((a) => a.account.account_index === selected);
   const shown = account ? [account] : all;
   const index = account?.account.account_index ?? null;
-  const ids = [...all.map((a) => a.account.account_index), ...wallet.omitted].sort((a, b) => a - b);
+  const ids = [...all.map((a) => a.account.account_index), ...snapshot.omitted].sort((a, b) => a - b);
   const scope = ids.join(",");
   const chart = <PnlPanel key={scope} scope={scope} address={address} account={index} requests={ids.length} />;
 
@@ -42,39 +56,43 @@ export function WalletView({ address }: { address: string }) {
       <header className="wallet-head">
         <h1 className="address" title={address}>{shortAddress(address)}</h1>
         <CopyButton text={address} />
-        <Status link={link} wallet={wallet} />
+        {untracked ? (
+          <span className="preview-label">Preview · <TrackButton address={address}>Track</TrackButton></span>
+        ) : <Status link={link} wallet={snapshot} />}
       </header>
       <div className="notices">
-        {link === "untracked" && (
-          <Untracked address={address} onTracked={reconnect}>
+        {wallet && link === "untracked" && (
+          <Untracked address={address}>
             The tracker stopped following this wallet, either by removal or a restart. These are the last known figures.
           </Untracked>
         )}
         {link === "reconnecting" && (
           <Notice>{error} Retrying. Last update {updatedAt ? clock(updatedAt) : "unknown"}.</Notice>
         )}
-        {wallet.error && <Notice>Lighter: {wallet.error}. The tracker retries by itself.</Notice>}
-        {wallet.omitted.length > 0 && (
+        {snapshot.error && <Notice>Lighter: {snapshot.error}. The tracker retries by itself.</Notice>}
+        {snapshot.omitted.length > 0 && (
           <Notice>
             Tracker limit reached. Wallet PnL includes all accounts. Live data and balances exclude{" "}
-            {wallet.omitted.map((id) => `#${id}`).join(", ")}.
+            {snapshot.omitted.map((id) => `#${id}`).join(", ")}.
           </Notice>
         )}
       </div>
-      {wallet.resolved && all.length > 0 ? (
-        <div className="wallet" data-stale={link !== "live"}>
+      {snapshot.resolved && all.length > 0 ? (
+        <div className="wallet" data-stale={!untracked && link !== "live"}>
           <Summary accounts={shown} />
-          {chart}
+          {untracked ? (
+            <p className="pnl preview-info">Current portfolio snapshot. Track this wallet for live updates, PnL charts, fills and funding.</p>
+          ) : chart}
           <div className="rail">
-            <Accounts accounts={all} selected={index} onSelect={setSelected} />
+            <Accounts preview={untracked} accounts={all} selected={index} onSelect={setSelected} />
             <Exposure accounts={shown} />
             <Assets accounts={shown} />
           </div>
-          <Activity accounts={shown} all={all} fills={fills} funding={funding} />
+          <Activity preview={untracked} accounts={shown} all={all} fills={fills} funding={funding} />
         </div>
-      ) : wallet.omitted.length ? chart : (
+      ) : snapshot.omitted.length ? chart : (
         <p className="blank" role="status">
-          {wallet.resolved
+          {snapshot.resolved
             ? "This address has no trading account on Lighter."
             : "Looking up accounts on Lighter…"}
         </p>
@@ -139,10 +157,10 @@ function Notice({ children }: { children: React.ReactNode }) {
   return <p className="notice" data-tone="warn" role="status">{children}</p>;
 }
 
-function Untracked(props: { address: string; onTracked: () => void; children: React.ReactNode }) {
+function Untracked(props: { address: string; children: React.ReactNode }) {
   return (
     <p className="notice" data-tone="warn">
-      {props.children} <TrackButton address={props.address} onTracked={props.onTracked}>Track it</TrackButton>
+      {props.children} <TrackButton address={props.address}>Track it</TrackButton>
     </p>
   );
 }

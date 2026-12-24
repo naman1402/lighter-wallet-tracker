@@ -10,8 +10,9 @@ mod ws;
 
 pub use client::{Client, Resolution};
 pub use types::{
-    Account, AccountAll, Asset, CrossStats, MarketKind, Page, PnlPoint, Position, PositionFunding,
-    PositionSide, Trade, TradeType, UserStats,
+    Account, AccountAll, Asset, CrossStats, Leader, Leaderboard, LeaderboardQuery, MarketKind,
+    Page, PnlPoint, Position, PositionFunding, PositionSide, Ranking, Trade, TradeType, UserStats,
+    Window,
 };
 pub use ws::{Connection, Event, connect};
 

@@ -88,6 +88,13 @@ export type Fill = {
   };
 };
 
+export type FillPage = {
+  /** Newest first. */
+  trades: Fill[];
+  /** The tracker holds fills older than the last one here. */
+  has_older: boolean;
+};
+
 export type Payment = {
   account_index: number;
   payment: {

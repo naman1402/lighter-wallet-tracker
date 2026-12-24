@@ -164,7 +164,7 @@ mod merge_trades {
             fill(8, 99, 20, "0", "-1"),
         ];
 
-        let merged = merge_trades([(20, &sub[..]), (10, &main[..])], 3);
+        let merged = merge_trades([(20, &sub[..]), (10, &main[..])], None, 3);
 
         let rows: Vec<_> = merged
             .iter()
@@ -183,7 +183,7 @@ mod merge_trades {
             ..fill(7, 10, 20, "0", "2")
         };
 
-        let merged = merge_trades([(10, [&internal]), (20, [&internal])], 9);
+        let merged = merge_trades([(10, [&internal]), (20, [&internal])], None, 9);
 
         let rows: Vec<_> = merged
             .iter()
@@ -202,7 +202,7 @@ mod merge_trades {
     #[test]
     fn keeps_both_sides_when_one_account_trades_with_itself() {
         let own = fill(1, 10, 10, "0", "0");
-        let merged = merge_trades([(10, [&own])], 9);
+        let merged = merge_trades([(10, [&own])], None, 9);
         let sides: Vec<_> = merged.iter().map(|t| t.side).collect();
         assert_eq!(sides, [Side::Buy, Side::Sell]);
     }
@@ -218,7 +218,11 @@ mod merge_trades {
             ask_account_pnl: None,
             ..sale.clone()
         };
-        let rows = merge_trades([(10, [&sale, &purchase]), (20, [&purchase, &sale])], 9);
+        let rows = merge_trades(
+            [(10, [&sale, &purchase]), (20, [&purchase, &sale])],
+            None,
+            9,
+        );
         assert_eq!(rows[0].realized_pnl, Some(dec("-0.05")));
         assert_eq!(FillPnl::of(&rows).confirmed, Some(dec("0.03")));
     }
@@ -227,10 +231,35 @@ mod merge_trades {
     fn pending_closes_stay_distinct_from_zero_pnl_on_an_open() {
         let close = fill(3, 10, 99, "-2", "0");
         let open = fill(2, 10, 99, "0", "0");
-        let rows = merge_trades([(10, [&close, &open])], 2);
+        let rows = merge_trades([(10, [&close, &open])], None, 2);
         assert_eq!(FillPnl::of(&rows[..1]).confirmed, None);
         let pnl = FillPnl::of(&rows);
         assert_eq!((pnl.confirmed, pnl.pending), (Some(Decimal::ZERO), 1));
+    }
+
+    /// All at one timestamp, with a trade between both accounts and one of an account with itself.
+    #[test]
+    fn pages_of_any_size_join_without_skipping_or_repeating_a_row() {
+        let [newest, internal, own, oldest] = [(9, 20, 99), (8, 10, 20), (7, 10, 10), (6, 99, 10)]
+            .map(|(id, buyer, seller)| fill(id, buyer, seller, "0", "0"));
+        let fills = [
+            (20, vec![&newest, &internal]),
+            (10, vec![&internal, &own, &oldest]),
+        ];
+        let all = merge_trades(fills.clone(), None, 9);
+        assert_eq!(all.len(), 6);
+
+        for size in 1..=all.len() {
+            let mut paged = Vec::new();
+            let mut before = None;
+            loop {
+                let page = merge_trades(fills.clone(), before, size);
+                let Some(last) = page.last() else { break };
+                before = Some((last.trade.trade_id, last.account_index, last.side));
+                paged.extend(page);
+            }
+            assert_eq!(paged, all, "pages of {size}");
+        }
     }
 }
 
@@ -248,7 +277,7 @@ mod position_action {
             ("-1", "1", PositionAction::Flip),
         ] {
             let trade = fill(1, 10, 20, taker, maker);
-            let merged = merge_trades([(10, [&trade]), (20, [&trade])], 2);
+            let merged = merge_trades([(10, [&trade]), (20, [&trade])], None, 2);
             let actions: Vec<_> = merged.iter().map(|t| t.action).collect();
             assert_eq!(actions, [Some(expected); 2], "taker held {taker}");
         }
@@ -261,7 +290,7 @@ mod position_action {
             is_maker_ask: false,
             ..fill(1, 10, 20, "1", "-2")
         };
-        let merged = merge_trades([(10, [&trade])], 1);
+        let merged = merge_trades([(10, [&trade])], None, 1);
         assert_eq!(merged[0].action, Some(PositionAction::Close));
     }
 
@@ -271,7 +300,7 @@ mod position_action {
             taker_position_sign_changed: false,
             ..fill(1, 10, 20, "0", "0")
         };
-        let merged = merge_trades([(10, [&unreported])], 1);
+        let merged = merge_trades([(10, [&unreported])], None, 1);
         assert_eq!(merged[0].action, None);
     }
 }

@@ -1,14 +1,40 @@
 use std::mem;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::core::{AccountTrade, FillPnl, Portfolio, Totals};
+use crate::core::{AccountTrade, FillPnl, Portfolio, Side, Totals};
 use crate::data::lighter::{Account, AccountAll, Asset, PositionFunding, Resolution, UserStats};
 use crate::tracker::{Coverage, Wallet};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct LimitQuery {
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct TradesQuery {
+    pub limit: Option<usize>,
+    /// The last row the client holds. Newest fills when left out.
+    #[serde(default, deserialize_with = "row_key")]
+    pub before: Option<(i64, i64, Side)>,
+}
+
+/// Reads `trade_id:account_index:side`.
+fn row_key<'de, D: Deserializer<'de>>(value: D) -> Result<Option<(i64, i64, Side)>, D::Error> {
+    let value = String::deserialize(value)?;
+    let parse = || {
+        let (trade_id, rest) = value.split_once(':')?;
+        let (account, side) = rest.split_once(':')?;
+        let side = match side {
+            "buy" => Side::Buy,
+            "sell" => Side::Sell,
+            _ => return None,
+        };
+        Some((trade_id.parse().ok()?, account.parse().ok()?, side))
+    };
+    let key = parse().ok_or_else(|| D::Error::custom("expected trade_id:account_index:side"))?;
+    Ok(Some(key))
 }
 
 #[derive(Debug, Deserialize)]
@@ -21,7 +47,7 @@ pub(super) struct PnlQuery {
     pub resolution: Option<Resolution>,
 }
 
-/// A tracked wallet without its fill and funding histories.
+/// A tracked or previewed wallet without its fill and funding histories.
 #[derive(Debug, Serialize)]
 pub(super) struct WalletView {
     address: String,
@@ -75,6 +101,8 @@ impl From<Wallet> for WalletView {
 pub(super) struct TradesView {
     pub trades: Vec<AccountTrade>,
     pub realized_pnl: FillPnl,
+    /// The tracker still holds fills older than the last row.
+    pub has_older: bool,
     /// False while any account's fills may have a hole, or are still syncing. It vouches for
     /// what each account holds, so the limits of [`merge_trades`](crate::core::merge_trades) apply.
     pub continuous: bool,
