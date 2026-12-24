@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { INITIAL, useViewer } from "./use-live.tsx";
 import { messageOf, request } from "../lib/api.ts";
-import type { Fill, FillPage, Payment } from "../lib/types.ts";
+import { sum } from "../lib/decimal.ts";
+import type { Fill, FillPage, Payment, Wallet } from "../lib/types.ts";
 import { appendFills, fillKey } from "../lib/wallet.ts";
 
 const HISTORY_COOLDOWN_MS = 1_000;
@@ -20,6 +21,12 @@ export function useWallet(address: string) {
   const setViewer = useViewer();
   const [state, setState] = useState(INITIAL);
   const [counts, setCounts] = useState(new Map<number, number>());
+  /** When the stream last moved each account's portfolio value. */
+  const [changed, setChanged] = useState(new Map<number, number>());
+  /** USD volume per account of all live fills, and of the spot ones. */
+  const [volumes, setVolumes] = useState({ volume: new Map<number, string>(), spot: new Map<number, string>() });
+  /** Snapshots received: after the first, each one closes a gap in the stream. */
+  const [resyncs, setResyncs] = useState(0);
   const [flashes, setFlashes] = useState(new Map<string, number>());
   const [fills, setFills] = useState<FillPage | null>(null);
   const [fillsError, setFillsError] = useState<string | null>(null);
@@ -32,6 +39,7 @@ export function useWallet(address: string) {
     const abort = new AbortController();
     const { signal } = abort;
     let pending = new Set<string>();
+    let held: Wallet | null = null;
     const timers = new Set<ReturnType<typeof setTimeout>>();
 
     const flash = (keys: string[]) => {
@@ -79,6 +87,18 @@ export function useWallet(address: string) {
       address,
       receive(state, { fills, positions, snapshot, funding }) {
         setState(state);
+        const before = held;
+        held = state.wallet;
+        // A snapshot, or the wallet fetched before reconnecting, may carry a value as old as the last one.
+        const moved = snapshot || state.link !== "live" ? [] : (held?.accounts ?? []).flatMap(({ account }) => {
+          const old = before?.accounts.find((a) => a.account.account_index === account.account_index);
+          return old && old.account.total_asset_value !== account.total_asset_value ? account.account_index : [];
+        });
+        if (moved.length) {
+          const at = Date.now();
+          setChanged((held) => new Map([...held, ...moved.map((id) => [id, at] as const)]));
+        }
+        if (snapshot) setResyncs((n) => n + 1);
         flash(positions);
         if (fills.length) {
           for (const fill of fills) pending.add(fillKey(fill));
@@ -86,6 +106,15 @@ export function useWallet(address: string) {
             const next = new Map(held);
             for (const { account_index: id } of fills) next.set(id, (next.get(id) ?? 0) + 1);
             return next;
+          });
+          setVolumes((held) => {
+            const volume = new Map(held.volume);
+            const spot = new Map(held.spot);
+            for (const { account_index: id, trade } of fills) {
+              volume.set(id, sum([volume.get(id) ?? "0", trade.usd_amount]));
+              if (trade.market_kind === "spot") spot.set(id, sum([spot.get(id) ?? "0", trade.usd_amount]));
+            }
+            return { volume, spot };
           });
         }
         if (snapshot || fills.length) void loadFills();
@@ -111,6 +140,9 @@ export function useWallet(address: string) {
   return {
     ...state,
     counts,
+    changed,
+    resyncs,
+    volumes,
     flashes,
     fills: { rows: fills?.trades ?? null, error: fillsError, hasOlder: !!fills?.has_older, loadOlder },
     funding,

@@ -89,6 +89,15 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   Rust process. Only an explicit removal should unsubscribe a wallet.
 - A WebSocket snapshot replaces the wallet view. Refresh recent trades and
   funding on each snapshot, and avoid fetching PnL on every stream event.
+- Between PnL loads, streamed changes in portfolio value and live fill volume
+  move the chart's last point and the figures. Label them as estimated, since
+  transfers move portfolio value too. Lighter streams that value with account
+  events such as fills, not with prices, so a wallet that only holds positions
+  shows old equity and unrealized PnL. An account gets no estimate until the
+  next load if its value was over five seconds old at the load, if it filled a
+  spot order since, or if the stream had a gap since. The chart loads again
+  every minute times its account count, in a visible tab only. Above ten
+  accounts it loads on demand only and shows no estimate.
 - Share streams for the first 16 tracked wallets plus the open wallet. Only live
   account changes signal activity. Snapshots and REST history stay quiet.
 - Older fills page through `/trades?before=` from memory only. A refresh reads

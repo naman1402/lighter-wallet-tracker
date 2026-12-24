@@ -1,4 +1,4 @@
-import { subtract, sum } from "./decimal.ts";
+import { sign, subtract, sum } from "./decimal.ts";
 import type { PnlChange, WalletPnl } from "./types.ts";
 
 export const RANGES = {
@@ -51,6 +51,45 @@ export function pnlChange(pnl: WalletPnl, account: number | null): PnlChange | n
     volume: sum(rest.map((p) => p.volume)),
   };
 }
+
+/** Lighter streams portfolio value with account events such as fills, not with prices. */
+const CURRENT_MS = 5_000;
+
+/**
+ * Per account, what the stream holds: its portfolio value, when the stream last moved it, and
+ * the USD volume of all live fills and of the spot ones since the page opened.
+ */
+export type Live = {
+  equity: Map<number, string>;
+  changed: Map<number, number>;
+  /** Stream snapshots so far. Fills and transfers from a gap before one never arrive as events. */
+  resyncs: number;
+  volume: Map<number, string>;
+  spot: Map<number, string>;
+};
+
+/**
+ * What the stream has shown since `base` was taken with a PnL load at `at`. An estimate that the
+ * next load corrects: Lighter's perp PnL follows portfolio value, which transfers move too.
+ */
+export function liveChange(base: Live, at: number, now: Live, account: number | null): PnlChange {
+  const ids = [...now.equity.keys()].filter((id) => account === null || id === account);
+  const since = (kind: "volume" | "spot", id: number) => subtract(now[kind].get(id) ?? "0", base[kind].get(id) ?? "0");
+  return {
+    // A value already old at the load is no base: the load has moves it lacks. A spot trade swaps
+    // collateral for an asset without a price here, and a stream gap may hide one. In each case
+    // the account waits for the next load.
+    perp: sum(ids.flatMap((id) =>
+      base.resyncs === now.resyncs && at - (base.changed.get(id) ?? 0) < CURRENT_MS && !sign(since("spot", id))
+        ? subtract(now.equity.get(id)!, base.equity.get(id)!) : [])),
+    spot: "0",
+    volume: sum(ids.map((id) => since("volume", id))),
+  };
+}
+
+export const addChange = (to: PnlChange, by: PnlChange): PnlChange => ({
+  perp: sum([to.perp, by.perp]), spot: sum([to.spot, by.spot]), volume: sum([to.volume, by.volume]),
+});
 
 /** Round axis values inside `[min, max]`. */
 export function ticks(min: number, max: number, count: number): number[] {

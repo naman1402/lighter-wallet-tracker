@@ -154,8 +154,9 @@ fn continuous(wallet: &Wallet, coverage: impl Fn(&TrackedAccount) -> Coverage) -
         && accounts.iter().all(|a| coverage(a) == Coverage::Continuous)
 }
 
-// shortcut: costs one unpaced Lighter request per account from the tracker's 60/min quota,
-// cache or pace it once clients poll this.
+// shortcut: costs one unpaced Lighter request per account from the tracker's 60/min quota.
+// Each visible chart costs about one such request a minute, so about 30 use up what the
+// tracker leaves. Pace it before that.
 pub(super) async fn pnl(
     State(app): State<App>,
     Path(address): Path<String>,

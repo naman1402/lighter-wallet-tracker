@@ -232,6 +232,7 @@ sequenceDiagram
         T-->>API: Update
         API-->>UI: account or stats frame
         UI->>API: GET /trades when a frame carries a fill
+        UI->>API: GET /pnl every n minutes for n accounts, up to ten
     end
     Note over UI,API: after a resync or lag the API sends a new snapshot,<br/>and the UI fetches /trades and /funding again
 ```
