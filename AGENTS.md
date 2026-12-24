@@ -15,9 +15,9 @@ subaccounts. Never sign transactions, submit orders or request private keys.
   per function with a few assertions, and group tests in `mod` blocks.
 - Run `make e2e` for the live check in `test/e2e/`. It subscribes the eight
   busiest mainnet wallets on its own port and logs their updates for a minute.
-  It needs streamed fills from two of them in `/trades`, so it can fail when
-  Lighter is down or quiet. Stop a backend that is still syncing first:
-  together they exceed the IP quota.
+  It needs every wallet live and streamed fills from two of them in `/trades`,
+  so it can fail when Lighter is down, reconnecting or quiet. Stop any other
+  backend first: they share the IP quota.
 - The library denies `missing_docs`. Document every public item.
 - Only the main agent commits, after review. Use one-line commit messages
   without co-author trailers. Keep local skills in `.agents/` uncommitted.

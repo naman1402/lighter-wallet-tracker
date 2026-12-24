@@ -33,6 +33,7 @@ async fn streamed_fills_of_several_wallets_land_in_their_history() {
         let wallet = entry["l1_address"].as_str().unwrap().to_lowercase();
         let url = format!("{host}/wallets/{wallet}");
         let put = reqwest::Client::new().put(format!("http://{url}"));
+        let put = put.timeout(Duration::from_secs(30));
         assert_eq!(put.send().await.unwrap().status(), StatusCode::CREATED);
         let ws = tokio_tungstenite::connect_async(format!("ws://{url}/ws")).await;
         println!("[{}] subscribed {wallet}", &wallet[..8]);
@@ -59,15 +60,20 @@ async fn streamed_fills_of_several_wallets_land_in_their_history() {
     }
     // Going live needs no trading, so every wallet must manage it.
     let tracked = get(&format!("http://{host}/wallets")).await;
+    let mut backfilled = false;
     for wallet in tracked["wallets"].as_array().unwrap() {
         let view = get(&format!("http://{host}/wallets/{}", text(wallet))).await;
-        let mut accounts = view["accounts"].as_array().unwrap().iter();
+        let accounts = view["accounts"].as_array().unwrap();
         assert!(
-            accounts.any(|a| a["live"] == true),
-            "{wallet} is not live: {}",
-            view["error"]
+            accounts.iter().any(live),
+            "{wallet} is not live: error {}, resolved {}, omitted {}",
+            view["error"],
+            view["resolved"],
+            view["omitted"]
         );
+        backfilled |= accounts.iter().any(|a| a["trades"] == "continuous");
     }
+    assert!(backfilled, "no account finished its REST trade backfill");
     assert!(
         confirmed.len() >= 2,
         "only {confirmed:?} had a streamed fill in {WATCH:?}, see the snapshot lines for errors"
@@ -89,7 +95,7 @@ async fn get(url: &str) -> Value {
 fn log(wallet: &str, frame: &Value) -> Option<(i64, i64)> {
     if frame["type"] == "snapshot" {
         let accounts = frame["wallet"]["accounts"].as_array().unwrap();
-        let live = accounts.iter().filter(|a| a["live"] == true).count();
+        let live = accounts.iter().filter(|a| live(a)).count();
         let error = frame["wallet"]["error"].as_str().unwrap_or("none");
         let total = accounts.len();
         println!("[{wallet}] snapshot: {live} of {total} accounts live, error: {error}");
@@ -116,6 +122,11 @@ fn log(wallet: &str, frame: &Value) -> Option<(i64, i64)> {
         newest = newest.max(fill["trade_id"].as_i64());
     }
     newest.map(|id| (account, id))
+}
+
+/// Both of the account's streams are acknowledged.
+fn live(account: &Value) -> bool {
+    account["live"] == true && account["stats_live"] == true
 }
 
 /// Flattens the lists that an account frame groups by market.
