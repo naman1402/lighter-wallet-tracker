@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { changedPositions } from "../lib/activity.ts";
 import type { AccountDelta, Asset, Fill, FillPage, Position, TrackedAccount, Wallet } from "../lib/types.ts";
 import { appendFills, applyFrame, assetsOf, directionOf, fillKey, groupFills, marketsOf, realizedOf, summaryOf, totalsOf, worstCoverage } from "../lib/wallet.ts";
 
@@ -58,6 +59,18 @@ test("a delta updates, adds and closes positions of its account only", () => {
 
   assert.deepEqual(after.accounts[0]!.account.positions.map((p) => [p.market_id, p.position]), [[8, "3"], [9, "1"]]);
   assert.equal(after.accounts[1], before.accounts[1]);
+});
+
+test("price changes and decimal formatting leave a position quiet", () => {
+  const held = wallet(tracked(1, [position(7, 1, "2", "20")]));
+  const tick = { ...position(7, 1, "2.00", "21"), unrealized_pnl: "1.1" };
+  assert.deepEqual(changedPositions(held, delta(1, { positions: { 7: tick } })), []);
+});
+
+test("new positions, size changes and flips pulse on their own account", () => {
+  const held = wallet(tracked(1, [position(7, 1, "2", "20"), position(8, 1, "1", "5")]));
+  const positions = { 7: position(7, -1, "2", "20"), 8: position(8, 1, "3", "15"), 9: position(9, -1, "1", "4") };
+  assert.deepEqual(changedPositions(held, delta(1, { positions })), ["1-7", "1-8", "1-9"]);
 });
 
 test("null assets mean unchanged, and an emptied balance disappears", () => {

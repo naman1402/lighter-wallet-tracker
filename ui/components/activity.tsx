@@ -23,16 +23,21 @@ type Props = {
   all: TrackedAccount[];
   fills: RecentFills;
   funding: Recent<Payment>;
+  counts: Map<number, number>;
+  flashes: Map<string, number>;
 };
 
-export function Activity({ preview, accounts, all, fills, funding }: Props) {
+export function Activity({ preview, accounts, all, fills, funding, counts, flashes }: Props) {
   const [tab, setTab] = useState<"positions" | "fills" | "funding">("positions");
+  // Fills counted before this mount are not news.
+  const [read, setRead] = useState(counts);
   const [market, setMarket] = useState("");
   const [side, setSide] = useState("");
   const [kind, setKind] = useState("");
   const [grouped, setGrouped] = useState(true);
 
   const ids = new Set(accounts.map((a) => a.account.account_index));
+  const unread = [...ids].reduce((n, id) => n + (counts.get(id) ?? 0) - (read.get(id) ?? 0), 0);
   const names = new Map(all.map((a) => [a.account.account_index, accountName(a)]));
   // Funding rows only carry the market ID.
   const symbols = new Map([
@@ -70,8 +75,14 @@ export function Activity({ preview, accounts, all, fills, funding }: Props) {
       <div className="toolbar">
         <div className="tabs">
           {tabs.slice(0, preview ? 1 : tabs.length).map(([id, label, count]) => (
-            <button key={id} aria-pressed={tab === id} onClick={() => { setTab(id); setSide(""); }}>
-              {label} <span>{count}</span>
+            <button key={id} aria-pressed={tab === id} onClick={() => {
+              if (tab === "fills" || id === "fills") setRead(new Map([...read, ...[...ids].map((i) => [i, counts.get(i) ?? 0] as const)]));
+              setTab(id);
+              setSide("");
+            }}>
+              {label} {id === "fills" && tab !== "fills" && unread > 0
+                ? <span className="unread">+{unread} new</span>
+                : <span>{count}</span>}
             </button>
           ))}
         </div>
@@ -93,6 +104,7 @@ export function Activity({ preview, accounts, all, fills, funding }: Props) {
       </div>
       {tab === "positions" && (
         <Positions
+          flashes={flashes}
           names={shownNames}
           held={positions.length}
           rows={positions.filter(({ position: p }) => isMarket(p.symbol) && (!side || sideOf(p) === side))}
@@ -100,6 +112,7 @@ export function Activity({ preview, accounts, all, fills, funding }: Props) {
       )}
       {tab === "fills" && (
         <Fills
+          flashes={flashes}
           names={shownNames}
           recent={fills}
           grouped={grouped}
@@ -125,7 +138,7 @@ type Names = Map<number, string> | null;
 
 const sideOf = (position: Position) => (position.sign < 0 ? "short" : "long");
 
-function Positions({ rows, held, names }: { rows: { account: number; position: Position }[]; held: number; names: Names }) {
+function Positions({ rows, held, names, flashes }: { flashes: Map<string, number>; rows: { account: number; position: Position }[]; held: number; names: Names }) {
   if (!rows.length) return <p className="blank">{held ? "No position matches the filters" : "No open positions"}</p>;
   return (
     <div className="scroll">
@@ -138,9 +151,11 @@ function Positions({ rows, held, names }: { rows: { account: number; position: P
         </thead>
         <tbody>
           {rows.map(({ account, position: p }) => {
+            const key = `${account}-${p.market_id}`;
+            const flash = flashes.get(key);
             const cost = Number(p.avg_entry_price) * Number(p.position);
             return (
-              <tr key={`${account}-${p.market_id}`}>
+              <tr key={`${key}-${flash}`} className={flash ? "flash" : undefined}>
                 <td>{p.symbol}</td>
                 <td className="text"><Side side={sideOf(p)} /></td>
                 <td>{quantity(p.position)}</td>
@@ -168,7 +183,7 @@ function Positions({ rows, held, names }: { rows: { account: number; position: P
 
 const KINDS = { trade: null, liquidation: "Liquidation", deleverage: "Deleveraged", "market-settlement": "Settlement", other: "Other" };
 
-function Fills(props: { rows: Fill[]; recent: RecentFills; grouped: boolean; coverage: Coverage; names: Names }) {
+function Fills(props: { flashes: Map<string, number>; rows: Fill[]; recent: RecentFills; grouped: boolean; coverage: Coverage; names: Names }) {
   const { rows, recent, coverage, names } = props;
   const realized = realizedOf(rows);
   return (
@@ -193,11 +208,12 @@ function Fills(props: { rows: Fill[]; recent: RecentFills; grouped: boolean; cov
         <tbody>
           {(props.grouped ? groupFills(rows) : rows.map((fill) => [fill])).map((fills) => {
             const newest = fills[0]!;
+            const flash = fills.reduce((at, f) => Math.max(at, props.flashes.get(fillKey(f)) ?? 0), 0);
             const { trade, side, account_index } = newest;
             const { size, price, value, role, confirmed, pending } = summaryOf(fills);
             const onePrice = fills.every((f) => f.trade.price === trade.price);
             return (
-              <tr key={fillKey(newest)}>
+              <tr key={`${fillKey(newest)}-${flash}`} className={flash ? "flash" : undefined}>
                 <td>{trade.market_symbol} <small>{trade.market_kind === "spot" ? "Spot" : "Perp"}</small></td>
                 <td className="text">
                   <Side side={side} label={directionOf(newest)} />

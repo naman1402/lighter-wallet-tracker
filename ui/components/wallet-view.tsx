@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { type Link, useWallet } from "../hooks/use-wallet.ts";
+import type { Link } from "../hooks/use-live.tsx";
+import { useWallet } from "../hooks/use-wallet.ts";
 import { messageOf, request } from "../lib/api.ts";
 import { sign } from "../lib/decimal.ts";
 import { clock, multiple, shortAddress, usd } from "../lib/format.ts";
@@ -14,7 +15,7 @@ import { TrackButton } from "./address-form.tsx";
 import { Signed } from "./ui.tsx";
 
 export function WalletView({ address }: { address: string }) {
-  const { link, wallet, fills, funding, error, updatedAt } = useWallet(address);
+  const { link, wallet, fills, funding, counts, flashes, error, updatedAt } = useWallet(address);
   const [selected, setSelected] = useState<number | null>(null);
   const [preview, setPreview] = useState<Wallet | null>(null);
   const [previewError, setPreviewError] = useState("");
@@ -88,7 +89,7 @@ export function WalletView({ address }: { address: string }) {
             <Exposure accounts={shown} />
             <Assets accounts={shown} />
           </div>
-          <Activity preview={untracked} accounts={shown} all={all} fills={fills} funding={funding} />
+          <Activity preview={untracked} accounts={shown} all={all} fills={fills} funding={funding} counts={counts} flashes={flashes} />
         </div>
       ) : snapshot.omitted.length ? chart : (
         <p className="blank" role="status">

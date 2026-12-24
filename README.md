@@ -8,6 +8,7 @@ mainnet, across its main account and subaccounts:
 - recent fills with realized PnL, and funding payments
 - trading PnL over time, from 24 hours to all time
 - live updates while a wallet is tracked
+- a live fill feed and notifications for the first 16 tracked wallets plus the open wallet
 - a leaderboard of the top wallets by PnL or volume, to pick wallets from
 
 It is read-only. It uses public Lighter data and never asks for keys or signs anything.

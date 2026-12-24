@@ -132,12 +132,21 @@ export type WalletPnl = {
   complete: boolean;
 };
 
+export type StreamTrade = Fill["trade"] & {
+  bid_account_id: number;
+  ask_account_id: number;
+  taker_position_size_before?: string;
+  maker_position_size_before?: string;
+  taker_position_sign_changed?: boolean;
+  maker_position_sign_changed?: boolean;
+};
+
 export type AccountDelta = {
   account: number;
   /** Null means unchanged. */
   assets: Record<string, Asset> | null;
   positions: Record<string, Position>;
-  trades: Record<string, unknown[]>;
+  trades: Record<string, StreamTrade[]>;
   funding_histories: Record<string, unknown[]>;
 };
 
