@@ -16,6 +16,11 @@
 //! again after every resync, when some may have been missed: fetch `/trades` and `/funding`
 //! after each one and merge by ID and account.
 //!
+//! Each `/trades` row has its account side's `realized_pnl` or null when unknown.
+//! The response's `realized_pnl.confirmed` sums only known rows in this page.
+//! `realized_pnl.pending` counts unknown rows independently of history continuity.
+//! Funding has its own timeline. Neither period nor lifetime PnL follows from a page.
+//!
 //! Handler errors are `{"error": "..."}`. Decimals and order IDs are strings. There is no
 //! authentication.
 

@@ -2,7 +2,7 @@ use std::assert_matches;
 use std::collections::BTreeMap;
 
 use lighter_wallet_tracker::core::{
-    self, PnlChange, PositionAction, Side, Totals, WalletPnl, exposure, merge_trades,
+    self, FillPnl, PnlChange, PositionAction, Side, Totals, WalletPnl, exposure, merge_trades,
     normalize_address, portfolio, recent_trades, wallet_pnl,
 };
 use lighter_wallet_tracker::data::lighter::{
@@ -208,14 +208,29 @@ mod merge_trades {
     }
 
     #[test]
-    fn keeps_the_copy_of_a_fill_that_carries_realized_pnl() {
-        let streamed = fill(1, 10, 20, "-2", "0");
-        let from_rest = Trade {
-            bid_account_pnl: Some(dec("-0.05")),
-            ..streamed.clone()
+    fn takes_realized_pnl_from_the_right_side_of_each_copy() {
+        let sale = Trade {
+            ask_account_pnl: Some(dec("0.08")),
+            ..fill(1, 10, 20, "-2", "2")
         };
-        let merged = merge_trades([(10, [&streamed, &from_rest])], 9);
-        assert_eq!(merged[0].trade.bid_account_pnl, Some(dec("-0.05")));
+        let purchase = Trade {
+            bid_account_pnl: Some(dec("-0.05")),
+            ask_account_pnl: None,
+            ..sale.clone()
+        };
+        let rows = merge_trades([(10, [&sale, &purchase]), (20, [&purchase, &sale])], 9);
+        assert_eq!(rows[0].realized_pnl, Some(dec("-0.05")));
+        assert_eq!(FillPnl::of(&rows).confirmed, Some(dec("0.03")));
+    }
+
+    #[test]
+    fn pending_closes_stay_distinct_from_zero_pnl_on_an_open() {
+        let close = fill(3, 10, 99, "-2", "0");
+        let open = fill(2, 10, 99, "0", "0");
+        let rows = merge_trades([(10, [&close, &open])], 2);
+        assert_eq!(FillPnl::of(&rows[..1]).confirmed, None);
+        let pnl = FillPnl::of(&rows);
+        assert_eq!((pnl.confirmed, pnl.pending), (Some(Decimal::ZERO), 1));
     }
 }
 
@@ -281,6 +296,7 @@ mod recent_trades {
             .collect();
         // Bought 33.15 at -3590.70, and a spot fill has no position to act on.
         let reduce = Some(PositionAction::Reduce);
+        assert_eq!(FillPnl::of(&trades).confirmed, Some(dec("0.008147")));
         assert_eq!(
             rows,
             [

@@ -2,7 +2,7 @@ use std::mem;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{AccountTrade, Portfolio, Totals};
+use crate::core::{AccountTrade, FillPnl, Portfolio, Totals};
 use crate::data::lighter::{Account, AccountAll, Asset, PositionFunding, Resolution, UserStats};
 use crate::tracker::{Coverage, Wallet};
 
@@ -74,6 +74,7 @@ impl From<Wallet> for WalletView {
 #[derive(Debug, Serialize)]
 pub(super) struct TradesView {
     pub trades: Vec<AccountTrade>,
+    pub realized_pnl: FillPnl,
     /// False while any account's fills may have a hole, or are still syncing. It vouches for
     /// what each account holds, so the limits of [`merge_trades`](crate::core::merge_trades) apply.
     pub continuous: bool,

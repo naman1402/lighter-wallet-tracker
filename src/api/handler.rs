@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::app::App;
 use super::errors::ApiError;
 use super::types::{AccountFunding, FundingView, LimitQuery, PnlQuery, TradesView, WalletView};
-use crate::core::{MAX_RECENT_TRADES, WalletPnl, merge_trades, wallet_pnl};
+use crate::core::{FillPnl, MAX_RECENT_TRADES, WalletPnl, merge_trades, wallet_pnl};
 use crate::data::lighter::Resolution;
 use crate::tracker::{Coverage, Error, TrackedAccount, Wallet};
 
@@ -62,8 +62,10 @@ pub(super) async fn trades(
     let accounts = wallet.accounts.iter();
     let fills = accounts.map(|a| (a.account.account_index, a.trades.entries.values()));
     let limit = query.limit.unwrap_or(MAX_RECENT_TRADES);
+    let trades = merge_trades(fills, limit.min(MAX_RECENT_TRADES));
     Ok(Json(TradesView {
-        trades: merge_trades(fills, limit.min(MAX_RECENT_TRADES)),
+        realized_pnl: FillPnl::of(&trades),
+        trades,
         continuous: continuous(&wallet, |a| a.trades.coverage),
     }))
 }
